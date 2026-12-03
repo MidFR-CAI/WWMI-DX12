@@ -1856,11 +1856,12 @@ bool FirstWhy(const Runtime* rt, int reason, uint32_t detail) {
 }
 
 // Texture detectors: as on DX11, where a [TextureOverride] matching a texture bound in the
-// mod's draw runs its "$var = N" lines, a variable is set once its texture (or mesh) has been
-// seen bound in this mod's draws, and stays set for the session (until a reload). The texture
-// is often bound as a smaller streamed copy that cannot be told apart, so it goes unseen for
-// many seconds at a time; and an outfit only changes in the menu. When the variables change,
-// the draw lists are rebuilt, as a toggle key does.
+// mod's draw runs its "$var = N" lines, a variable is set while its texture (or mesh) is bound
+// in this mod's draws, and for about a second after, as it is not bound in every pass. Forms
+// change in combat (Hiyuki's ice form and back), so it must follow both ways. Streamed copies
+// of the texture are recognised through the mips learned from it (texlearn.txt). When the
+// variables change, the draw lists are rebuilt, as a toggle key does.
+constexpr uint64_t kDetectorHoldFrames = 60;
 
 
 void CheckDetectors(const ListState& s, Runtime* rt) {
@@ -1881,7 +1882,7 @@ void CheckDetectors(const ListState& s, Runtime* rt) {
     for (const auto& [hash, sets] : rt->object.varsByHash) {
         const auto it = rt->detectorSeen.find(hash);
         const uint64_t seen = std::max(it == rt->detectorSeen.end() ? 0 : it->second.load(std::memory_order_relaxed), MeshSeen(hash));
-        if (!seen) continue;
+        if (!seen || frame - seen > kDetectorHoldFrames) continue;
         for (const auto& [name, value] : sets) now[name] = value;
     }
     std::map<std::string, int> toggles;

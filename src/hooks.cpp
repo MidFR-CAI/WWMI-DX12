@@ -294,7 +294,7 @@ void LogTextureToTexture(const D3D12_TEXTURE_COPY_LOCATION* dst, const D3D12_TEX
 // mips of different textures can be identical) is remembered with the hash in
 // texlearn.txt, so a later texture whose top is one of those mips matches too. Data seen
 // with two different hashes is never used.
-constexpr uint32_t kMinLearned = 256;
+constexpr uint32_t kMinLearned = 64;  // 64x64 BC7 is 4 KB of data; 16x16 mips of different textures were alike.
 constexpr uint32_t kAmbiguous = 0;
 struct LearnKey {
     uint32_t crc, width, height;
