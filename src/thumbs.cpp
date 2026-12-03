@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "common.h"
+#include "descriptors.h"
 
 namespace wwmi12::thumbs {
 namespace {
@@ -138,6 +139,7 @@ bool Init(ID3D12Device* device) {
     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxJobs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     D3D12_DESCRIPTOR_HEAP_DESC kd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kKeptMax, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    descriptors::OwnHeaps own;  // Ours: not tracked as the game's.
     if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g->rtvHeap))) || FAILED(device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&g->srvHeap))) ||
         (!g->kept && FAILED(device->CreateDescriptorHeap(&kd, IID_PPV_ARGS(&g->kept))))) {
         LogError("thumbnails: descriptor heaps failed");
@@ -193,6 +195,7 @@ uint64_t Keep(ID3D12Device* device, uint64_t srcCpu) {
     if (!srcCpu) return 0;
     if (!g->kept) {
         D3D12_DESCRIPTOR_HEAP_DESC kd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kKeptMax, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        descriptors::OwnHeaps own;
         if (FAILED(device->CreateDescriptorHeap(&kd, IID_PPV_ARGS(&g->kept)))) return 0;
         g->srvStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }

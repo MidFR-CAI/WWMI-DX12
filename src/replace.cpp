@@ -354,6 +354,7 @@ bool EnsureViewHeaps() {
     D3D12_DESCRIPTOR_HEAP_DESC visible{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewRingSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     D3D12_DESCRIPTOR_HEAP_DESC offline{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kOfflineViews, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     ID3D12DescriptorHeap* view = nullptr;
+    descriptors::OwnHeaps own;  // Ours: not tracked as the game's.
     if (FAILED(g_device->CreateDescriptorHeap(&visible, IID_PPV_ARGS(&view))) ||
         FAILED(g_device->CreateDescriptorHeap(&offline, IID_PPV_ARGS(&g_offlineHeap)))) {
         LogError("mod descriptor heaps failed");
@@ -923,6 +924,16 @@ Runtime* RuntimeForHash(uint32_t hash, const ModIndex& mods) {
         rt->userIni = userIni;
         rt->toggles = rt->object.toggles;
         for (const auto& [hash, sets] : rt->object.varsByHash) rt->detectorSeen[hash];  // Fixed before any draw reads it.
+        if (!rt->object.varsByHash.empty()) {
+            std::string list;
+            for (const auto& [hash, sets] : rt->object.varsByHash) {
+                char h[16];
+                snprintf(h, sizeof(h), " %08x:", hash);
+                list += h;
+                for (const auto& [name, value] : sets) list += " " + name + "=" + std::to_string(value);
+            }
+            LogInfo("%s: %zu detectors (texture or mesh hash: variables):%s", rt->object.name.c_str(), rt->object.varsByHash.size(), list.c_str());
+        }
         rt->keyDown.assign(rt->object.keys.size(), 0);
         *link = rt;  // Published whole: the loader finishes before ready is set.
         link = &rt->next;
@@ -1845,10 +1856,12 @@ bool FirstWhy(const Runtime* rt, int reason, uint32_t detail) {
 }
 
 // Texture detectors: as on DX11, where a [TextureOverride] matching a texture bound in the
-// mod's draw runs its "$var = N" lines, a variable is set while its texture is bound in this
-// mod's draws (and for a moment after, so streaming or a pass without it does not flicker it).
-// When the variables that gives change, the draw lists are rebuilt, as a toggle key does.
-constexpr uint64_t kDetectorHoldFrames = 30;
+// mod's draw runs its "$var = N" lines, a variable is set once its texture (or mesh) has been
+// seen bound in this mod's draws, and stays set for the session (until a reload). The texture
+// is often bound as a smaller streamed copy that cannot be told apart, so it goes unseen for
+// many seconds at a time; and an outfit only changes in the menu. When the variables change,
+// the draw lists are rebuilt, as a toggle key does.
+
 
 void CheckDetectors(const ListState& s, Runtime* rt) {
     const uint64_t frame = g_stats.presents.load(std::memory_order_relaxed);
@@ -1868,7 +1881,7 @@ void CheckDetectors(const ListState& s, Runtime* rt) {
     for (const auto& [hash, sets] : rt->object.varsByHash) {
         const auto it = rt->detectorSeen.find(hash);
         const uint64_t seen = std::max(it == rt->detectorSeen.end() ? 0 : it->second.load(std::memory_order_relaxed), MeshSeen(hash));
-        if (!seen || frame - seen > kDetectorHoldFrames) continue;
+        if (!seen) continue;
         for (const auto& [name, value] : sets) now[name] = value;
     }
     std::map<std::string, int> toggles;
@@ -2074,6 +2087,12 @@ std::atomic<int> g_fixState{kFixIdle};
 std::atomic<uint64_t> g_fixFrame{0};
 std::atomic<bool> g_fixWasEnabled{true};
 std::atomic<int> g_fixPass{0};  // 1: the first pass; 2: the one after meshes were fixed.
+// Textures a mod needs that were only streamed in small: try again a few times, as they
+// load once the character has been on screen a while.
+constexpr int kFixRetries = 5;
+constexpr uint64_t kFixRetryFrames = 120;
+std::atomic<int> g_fixAttempt{0};
+std::atomic<uint64_t> g_fixRetryAt{0};
 constexpr uint64_t kFixWaitFrames = 4;  // Mods off this long before recording.
 constexpr size_t kFixMaxDraws = 60000;
 
@@ -2153,6 +2172,7 @@ void AnalyzeHashFix() {
     if (!g_device) report.push_back("no device yet");
     int written = 0;
     bool meshesChanged = false;
+    bool retry = false;
     if (mods && g_device) {
         // The DX11 hash of each draw's mesh, as the upload hashing has it.
         std::map<uint64_t, uint32_t> meshHash;
@@ -2273,6 +2293,11 @@ void AnalyzeHashFix() {
                         report.push_back(Rewritten(file, n));
                         if (n > 0) written += n;
                     }
+                    if (texResult.missingLeft && texResult.unhashable && g_fixAttempt.load() < kFixRetries) {
+                        retry = true;
+                        report.push_back("trying again in a moment, for textures still streaming in (attempt " +
+                                         std::to_string(g_fixAttempt.load() + 2) + " of " + std::to_string(kFixRetries + 1) + ")");
+                    }
                 }
             }
         }
@@ -2290,6 +2315,10 @@ void AnalyzeHashFix() {
         fclose(f);
     }
     g_fixState.store(kFixIdle);
+    if (retry) {
+        g_fixAttempt.fetch_add(1);
+        g_fixRetryAt.store(g_stats.presents.load() + kFixRetryFrames);
+    }
     if (written) {
         ReloadMods();
         // A mesh that was fixed has a mod now: its textures are checked in a second pass.
@@ -2309,7 +2338,11 @@ void AnalyzeHashFix() {
 void RequestHashFix(bool fromKey) {
     int expected = kFixIdle;
     if (!g_fixState.compare_exchange_strong(expected, kFixWaiting)) return;
-    if (fromKey) g_fixPass.store(1);
+    if (fromKey) {
+        g_fixPass.store(1);
+        g_fixAttempt.store(0);
+        g_fixRetryAt.store(0);
+    }
     ReleaseFixCapture();
     g_fixWasEnabled.store(g_enabled.load());
     g_enabled.store(false);
@@ -2319,10 +2352,29 @@ void RequestHashFix(bool fromKey) {
 
 bool HashFixRecording() { return g_fixState.load(std::memory_order_relaxed) == kFixRecording; }
 
+void AbortHashFix() {
+    int expected = kFixRecording;
+    if (!g_fixState.compare_exchange_strong(expected, kFixAnalyzing)) return;
+    g_enabled.store(g_fixWasEnabled.load());
+    LogError("hash auto-update: a fault while recording the game's draws; cancelled, nothing changed");
+    PostJob([] {
+        Guard("HashFixAbort", [] {
+            ReleaseFixCapture();
+            g_fixState.store(kFixIdle);
+            MessageBeep(MB_ICONHAND);
+        });
+    });
+}
+
 void OnPresent() {
     const int state = g_fixState.load(std::memory_order_relaxed);
-    if (state != kFixWaiting && state != kFixRecording) return;
     const uint64_t frame = g_stats.presents.load(std::memory_order_relaxed);
+    if (state == kFixIdle) {
+        uint64_t at = g_fixRetryAt.load(std::memory_order_relaxed);
+        if (at && frame >= at && g_fixRetryAt.compare_exchange_strong(at, 0)) RequestHashFix(false);
+        return;
+    }
+    if (state != kFixWaiting && state != kFixRecording) return;
     if (state == kFixWaiting && frame - g_fixFrame.load() >= kFixWaitFrames) {
         g_fixFrame.store(frame);
         g_fixState.store(kFixRecording);

@@ -4,6 +4,7 @@
 namespace wwmi12::vt {
 
 extern const int DevCreateDescriptorHeap, DevCreateShaderResourceView, DevCopyDescriptors, DevCopyDescriptorsSimple;
+extern const int DevCreateConstantBufferView, DevCreateUnorderedAccessView;
 extern const int DevCreateRootSignature, DevCreateCommandQueue, DevCreateCommandList, DevCreateGraphicsPipelineState,
     DevCreateComputePipelineState, DevCreateCommittedResource, DevCreatePlacedResource;
 extern const int Dev2CreatePipelineState;

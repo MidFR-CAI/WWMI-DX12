@@ -28,7 +28,7 @@ target_include_directories(minhook PUBLIC ${minhook_src_SOURCE_DIR}/include)
 # Hash code shared by the DLL and the tests.
 # Windows SDK tools: dxc.exe builds the DXIL test shaders, and dxcompiler.dll is
 # shipped next to wwmi12.dll to disassemble the game's pixel shaders.
-set(WWMI12_DXC_DIR "C:/Program Files (x86)/Windows Kits/10/bin/10.0.22000.0/x64" CACHE PATH "Folder with dxc.exe, dxcompiler.dll and dxil.dll")
+set(WWMI12_DXC_DIR "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" CACHE PATH "Folder with dxc.exe, dxcompiler.dll and dxil.dll")
 
 add_library(wwmi12_hash STATIC src/hash.cpp src/skeleton.cpp src/rabbitfx.cpp src/shapekeys.cpp src/hashfix.cpp)
 target_include_directories(wwmi12_hash PUBLIC src)

@@ -55,6 +55,7 @@ void RefreshTextureReport();
 void RequestHashFix(bool fromKey = true);
 void OnPresent();
 bool HashFixRecording();
+void AbortHashFix();  // After a fault while recording: mods back on, nothing analysed.
 void RecordHashFixDraw(void* list, UINT indexCount, UINT startIndex);
 
 // Always called, so that a replaced draw can put the game's bindings back.

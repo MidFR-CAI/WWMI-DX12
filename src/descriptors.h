@@ -18,8 +18,17 @@ struct SrvInfo {
 constexpr int kTrackedMips = 14;
 
 void OnCreateHeap(ID3D12DescriptorHeap* heap);
+
+// While one is alive on a thread, heaps it creates are ours, not the game's: not tracked.
+struct OwnHeaps {
+    OwnHeaps();
+    ~OwnHeaps();
+};
 void OnCreateSrv(ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, uint64_t cpuHandle);
 void OnCopy(uint64_t dstCpu, uint64_t srcCpu, uint32_t count);
+// Other views written over a slot: it holds no texture any more.
+void OnCreateCbv(const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, uint64_t cpuHandle);
+void OnCreateUav(ID3D12Resource* resource, ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, uint64_t cpuHandle);
 
 // The SRV behind one slot of a bound table.
 std::optional<SrvInfo> FindSrv(uint64_t tableGpu, int slot);

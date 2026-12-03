@@ -156,11 +156,13 @@ Result MatchTextures(const std::vector<GameDraw>& draws, const std::vector<GameT
         }
         for (size_t i = 0; i < missing.size(); ++i) {
             if (modDone.count(i)) continue;
+            ++r.missingLeft;
             char s[160];
             snprintf(s, sizeof(s), " not shown by the game, and no texture of this character looks like it (best %.2f of %zu)",
                      byMod[i].empty() ? 0.0f : byMod[i][0], pool.size());
             r.notes.push_back(m.file + ": texture " + Hex(missing[i]->hash) + s);
         }
+        r.unhashable += unhashable;
         if (unhashable) {
             r.notes.push_back(m.file + ": " + std::to_string(unhashable) +
                               " of this character's textures were never seen whole (still streaming in): get closer and press again");

@@ -668,7 +668,7 @@ std::optional<ModObject> ParseModObject(const std::wstring& ini, const std::stri
                 }
             } else if (key == "this") {
                 texture = textureIndex(Lower(value).rfind("ref ", 0) == 0 ? Trim(value.substr(4)) : value);
-            } else if (key.rfind("match_", 0) == 0) {
+            } else if (key == "match_first_index" || key == "match_index_count") {  // A mesh part, not a detector.
                 component = true;
             } else if (key[0] == '$' && key.find('\\') == std::string::npos && key != "$active" && key != "$object_detected" &&
                        key.rfind("$mod_", 0) != 0 && key.rfind("$merge_status", 0) != 0) {
@@ -679,6 +679,23 @@ std::optional<ModObject> ParseModObject(const std::wstring& ini, const std::stri
         }
         if (hashValue && texture >= 0) object.thisByHash[*hashValue] = texture;
         if (hashValue && !component && *hashValue != hash && !sets.empty()) object.varsByHash[*hashValue] = sets;
+    }
+    // "ps-tN = X" names a DX11 register. On DX12 the game's tables match DX11's registers for
+    // t0 to t3 (normal map, colour mask, grey mask, diffuse), but not beyond: there a ps-t6
+    // line overwrote something else (a shading ramp, on Hiyuki). Past t3, a texture the mod
+    // also overrides by hash ("this =") is placed where the game binds that hash instead.
+    {
+        std::set<int> byHash;
+        for (const auto& [h, texture] : object.thisByHash) byHash.insert(texture);
+        int moved = 0;
+        for (ModComponent& component : object.components) {
+            for (ModDraw& draw : component.draws) {
+                const size_t before = draw.textures.size();
+                std::erase_if(draw.textures, [&](const ModTextureBind& b) { return b.slot >= 4 && byHash.count(b.texture) != 0; });
+                moved += static_cast<int>(before - draw.textures.size());
+            }
+        }
+        if (moved) LogInfo("%s: %d ps-t4 and up lines placed by texture hash, not by DX11 register", relative.c_str(), moved);
     }
     const Section* shared = FindSection(sections, "commandlistoverridesharedresources");
     if (!shared) {

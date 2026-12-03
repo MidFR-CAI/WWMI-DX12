@@ -59,6 +59,8 @@ struct Change {
 struct Result {
     std::map<std::string, std::vector<Change>> changes;  // Per mod file.
     std::vector<std::string> notes;                       // For hashfix.log.
+    int missingLeft = 0;  // Texture hashes still not paired.
+    int unhashable = 0;   // The character's textures not yet seen whole (still streaming in).
 };
 
 // How alike two thumbnails look, -1 to 1: the mean correlation of their colour channels.

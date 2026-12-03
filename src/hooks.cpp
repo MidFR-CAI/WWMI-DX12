@@ -88,7 +88,7 @@ Slot s_CreateCommandQueue, s_CreateCommandList, s_CreateCommandList1, s_CreateCo
     s_CreatePso, s_LoadGraphicsPipeline, s_LoadComputePipeline, s_LoadPipeline, s_Map, s_Reset, s_CopyBufferRegion, s_CopyResource, s_CopyTextureRegion, s_IASetIndexBuffer, s_IASetVertexBuffers,
     s_DrawIndexedInstanced, s_DrawInstanced, s_SetPipelineState, s_ExecuteIndirect, s_ExecuteCommandLists, s_Present,
     s_Present1, s_CreateRootSignature, s_SetGraphicsRootSignature, s_SetGraphicsRootCbv, s_SetComputeRootCbv, s_SetGraphicsRootTable, s_SetDescriptorHeaps,
-    s_CreateDescriptorHeap, s_CreateShaderResourceView, s_CopyDescriptors, s_CopyDescriptorsSimple;
+    s_CreateDescriptorHeap, s_CreateShaderResourceView, s_CopyDescriptors, s_CopyDescriptorsSimple, s_CreateCbv, s_CreateUav;
 
 using D3D12CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 D3D12CreateDeviceFn g_origCreateDevice = nullptr;
@@ -612,7 +612,14 @@ void STDMETHODCALLTYPE Hk_DrawIndexedInstanced(ID3D12GraphicsCommandList* self, 
     replace::g_indexedDrawHits.fetch_add(1, std::memory_order_relaxed);
     if (capture::g_recording.load(std::memory_order_relaxed))
         Guard("DrawIndexedInstanced", [&] { capture::OnDrawIndexed(self, indexCount, instanceCount, startIndex, baseVertex, startInstance); });
-    if (replace::HashFixRecording()) Guard("RecordHashFixDraw", [&] { replace::RecordHashFixDraw(self, indexCount, startIndex); });
+    if (replace::HashFixRecording()) {
+        bool recorded = false;
+        Guard("RecordHashFixDraw", [&] {
+            replace::RecordHashFixDraw(self, indexCount, startIndex);
+            recorded = true;
+        });
+        if (!recorded) replace::AbortHashFix();  // A fault: never one per draw for the rest of the frame.
+    }
     const auto draw = Orig<decltype(&Hk_DrawIndexedInstanced)>(s_DrawIndexedInstanced, self, vt::ListDrawIndexedInstanced);
     bool replaced = false;
     Guard("TryDraw", [&] {
@@ -701,6 +708,20 @@ HRESULT STDMETHODCALLTYPE Hk_CreateDescriptorHeap(ID3D12Device* self, const D3D1
 void STDMETHODCALLTYPE Hk_CreateShaderResourceView(ID3D12Device* self, ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
     Guard("CreateShaderResourceView", [&] { descriptors::OnCreateSrv(resource, desc, handle.ptr); });
     Orig<decltype(&Hk_CreateShaderResourceView)>(s_CreateShaderResourceView, self, vt::DevCreateShaderResourceView)(self, resource, desc, handle);
+}
+
+// A CBV or UAV written over a slot that held an SRV: the slot holds no texture any more.
+// Without this, a table's slot kept naming the texture once there, which may since have been
+// freed (so touching it faults) and which the draw does not read.
+void STDMETHODCALLTYPE Hk_CreateConstantBufferView(ID3D12Device* self, const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+    Guard("CreateConstantBufferView", [&] { descriptors::OnCreateCbv(desc, handle.ptr); });
+    Orig<decltype(&Hk_CreateConstantBufferView)>(s_CreateCbv, self, vt::DevCreateConstantBufferView)(self, desc, handle);
+}
+
+void STDMETHODCALLTYPE Hk_CreateUnorderedAccessView(ID3D12Device* self, ID3D12Resource* resource, ID3D12Resource* counter,
+                                                    const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+    Guard("CreateUnorderedAccessView", [&] { descriptors::OnCreateUav(resource, counter, desc, handle.ptr); });
+    Orig<decltype(&Hk_CreateUnorderedAccessView)>(s_CreateUav, self, vt::DevCreateUnorderedAccessView)(self, resource, counter, desc, handle);
 }
 
 void STDMETHODCALLTYPE Hk_CopyDescriptorsSimple(ID3D12Device* self, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE dst, D3D12_CPU_DESCRIPTOR_HANDLE src, D3D12_DESCRIPTOR_HEAP_TYPE type) {
@@ -898,6 +919,8 @@ void HookDevice(ID3D12Device* device) {
     Install(device, vt::DevCreateShaderResourceView, s_CreateShaderResourceView, Hk_CreateShaderResourceView, "CreateShaderResourceView");
     Install(device, vt::DevCopyDescriptors, s_CopyDescriptors, Hk_CopyDescriptors, "CopyDescriptors");
     Install(device, vt::DevCopyDescriptorsSimple, s_CopyDescriptorsSimple, Hk_CopyDescriptorsSimple, "CopyDescriptorsSimple");
+    Install(device, vt::DevCreateConstantBufferView, s_CreateCbv, Hk_CreateConstantBufferView, "CreateConstantBufferView");
+    Install(device, vt::DevCreateUnorderedAccessView, s_CreateUav, Hk_CreateUnorderedAccessView, "CreateUnorderedAccessView");
     Install(device, vt::DevCreateRootSignature, s_CreateRootSignature, Hk_CreateRootSignature, "CreateRootSignature");
     Install(device, vt::DevCreateCommandQueue, s_CreateCommandQueue, Hk_CreateCommandQueue, "CreateCommandQueue");
     Install(device, vt::DevCreateCommandList, s_CreateCommandList, Hk_CreateCommandList, "CreateCommandList");
