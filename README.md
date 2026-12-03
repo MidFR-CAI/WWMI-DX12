@@ -38,7 +38,7 @@ Logs: `%USERPROFILE%\wwmi12`.
 ## Hash auto-update
 
 Game updates change the hashes mods match on, which breaks mods on DX11 too. Put the broken
-character on screen, as the active character or alone, close enough that her textures are sharp,
+character on screen, as the active character or alone, close enough that the textures are sharp,
 and press Alt+F8. Mods go off for a few frames while one frame of the game's own draws is
 recorded, then come back on with the fixes:
 
