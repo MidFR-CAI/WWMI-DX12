@@ -54,7 +54,7 @@ void OnCreateSrv(ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC
         const D3D12_RESOURCE_DESC r = resource->GetDesc();
         if (r.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return;
         info = {resource, static_cast<uint32_t>(r.Width), r.Height, r.MipLevels, r.DepthOrArraySize, static_cast<uint32_t>(r.Format),
-                desc ? static_cast<uint32_t>(desc->Format) : 0};
+                desc ? static_cast<uint32_t>(desc->Format) : 0, desc ? static_cast<uint32_t>(desc->ViewDimension) : 0u};
     }
     AcquireSRWLockExclusive(&g_lock);
     (*g_srvs)[cpuHandle] = info;

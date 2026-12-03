@@ -55,6 +55,7 @@ const char* VariantName(Variant v) {
     switch (v) {
         case Variant::kMain: return "main";
         case Variant::kTransparent: return "transparent";
+        case Variant::kEye: return "eye";
         default: return "none";
     }
 }
@@ -63,7 +64,7 @@ ShaderInfo AnalyzeDisassembly(const std::string& text) {
     ShaderInfo info;
     std::map<std::string, int> srvHandles;  // Handle to register.
     std::set<int> targets;
-    bool inOutputs = false;
+    bool inOutputs = false, inInputs = false;
     std::stringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
@@ -71,6 +72,29 @@ ShaderInfo AnalyzeDisassembly(const std::string& text) {
         // The first output signature table lists SV_Target rows; later tables repeat it.
         if (line.rfind("; Output signature:", 0) == 0) {
             inOutputs = targets.empty();
+            inInputs = false;
+            continue;
+        }
+        if (line.rfind("; Input signature:", 0) == 0) {
+            inInputs = info.inputs == 0;
+            continue;
+        }
+        if (inInputs) {
+            if (line.rfind("; ", 0) != 0 && line != ";") {
+                inInputs = false;
+            } else {
+                for (const char* name : {"; TEXCOORD", "; ATTRIBUTE", "; COLOR", "; NORMAL", "; SV_"}) {
+                    if (line.rfind(name, 0) == 0) {
+                        ++info.inputs;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        // "Buffer Definitions": ";   [6016 x i8] (type annotation not present)", one per cbuffer.
+        if (line.rfind(";   [", 0) == 0 && line.find(" x i8]") != std::string::npos) {
+            info.cbufferRows.push_back(std::atoi(line.c_str() + 5) / 16);
             continue;
         }
         if (inOutputs) {
@@ -115,11 +139,22 @@ ShaderInfo AnalyzeDisassembly(const std::string& text) {
         }
     }
     info.outputs = static_cast<int>(targets.size());
-    // ShaderRegexMain: a GBuffer shader writing 7 targets, with at least 2 samples.
-    // ShaderRegexTransparent: one target, and normal map, lightmap, diffuse samples.
-    if (info.outputs == 7 && info.sampleRegisters.size() >= 2) {
+    {
+        std::set<int> registers;
+        for (const auto& [handle, reg] : srvHandles) registers.insert(reg);
+        info.textures = static_cast<int>(registers.size());
+    }
+    // Which of RabbitFX's patterns would patch it (rabbitfx.h). ShaderRegexTransparent:
+    // one target, and normal map, lightmap, diffuse samples.
+    const auto& rows = info.cbufferRows;
+    const auto& s = info.sampleRegisters;
+    const bool gbuffer = info.outputs == 7 && rows.size() >= 5 && rows[1] == 4;
+    if (gbuffer && rows.size() == 6 && rows[4] < 100 && rows[5] >= 100 && rows[5] < 1000 && s.size() >= 2) {
+        info.variant = Variant::kEye;
+    } else if (gbuffer && rows.size() == 5 && rows[4] >= 10 && rows[4] < 1000 && info.textures >= 6 && info.inputs <= 10 && s.size() >= 2 &&
+               s[0] >= 0 && s[0] <= 1 && s[1] >= 0 && s[1] <= 1) {
         info.variant = Variant::kMain;
-    } else if (info.outputs == 1 && info.sampleRegisters.size() >= 3) {
+    } else if (info.outputs == 1 && s.size() >= 3) {
         info.variant = Variant::kTransparent;
     }
     return info;
@@ -198,6 +233,14 @@ std::vector<Placement> Place(const ShaderInfo& shader, const TextureClass classe
         put(0, kNormalmap);
         put(1, kLightmap);
         put(2, kDiffuse);
+        return out;
+    }
+    if (shader.variant == Variant::kEye) {
+        // ShaderRegexEye: both colour samples read one register, the second-to-last texture.
+        const int reg = shader.textures - 2;
+        int reads = 0;
+        for (int r : s) reads += r == reg;
+        if (reg >= 0 && reads >= 2 && provided[kDiffuse]) out.push_back({reg, kDiffuse});
         return out;
     }
     if (shader.variant != Variant::kMain) return out;

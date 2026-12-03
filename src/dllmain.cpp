@@ -9,15 +9,10 @@ using namespace wwmi12;
 
 namespace {
 
-constexpr int kHotkey = VK_F10;
-constexpr int kToggleKey = VK_F9;
-constexpr int kDiffuseKey = VK_F8;
-// The debug keys below only work with Alt held, so normal play cannot set them off.
-constexpr int kHideKey = VK_F7;
-constexpr int kHideKeyAlternate = VK_OEM_4;  // [ for when something else owns F7.
-constexpr int kReloadKey = VK_F6;            // Like XXMI's F10: read the Mods folder again.
-constexpr int kVariantKey = VK_OEM_5;        // \: the hidden component drawn with one change.
-constexpr int kPassKey = VK_OEM_6;           // ]: one pass of the hidden component with the game's mesh.
+// Both keys need Alt held, so normal play cannot set them off.
+constexpr int kToggleKey = VK_F9;   // Alt+F9: mods on or off (also resets the fail-safe).
+constexpr int kReloadKey = VK_F10;  // Alt+F10: read the Mods folder again, like XXMI's F10.
+constexpr int kHashFixKey = VK_F8;  // Alt+F8: update the hashes of the on-screen character's mod (hashfix.h).
 constexpr DWORD kPollMs = 30;
 constexpr ULONGLONG kStatsMs = 15000;
 constexpr ULONGLONG kVramMs = 2000;
@@ -72,24 +67,18 @@ DWORD WINAPI MainThread(void*) {
 
     const ULONGLONG start = GetTickCount64();
     ULONGLONG lastStats = start, lastVram = start;
-    bool wasDown = false, toggleWasDown = false, diffuseWasDown = false, hideWasDown = false, passWasDown = false, reloadWasDown = false, variantWasDown = false, failSafeReported = false, triedLate = false;
+    bool toggleWasDown = false, reloadWasDown = false, fixWasDown = false, failSafeReported = false, triedLate = false;
     for (;;) {
         Sleep(kPollMs);
         Guard("PollModKeys", [] { replace::PollModKeys(); });
-        const bool down = (GetAsyncKeyState(kHotkey) & 0x8000) != 0;
-        if (down && !wasDown) {
-            capture::Request();
-            replace::RefreshTextureReport();
-            MessageBeep(MB_ICONASTERISK);
-        }
-        wasDown = down;
+        const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
-        const bool toggleDown = (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
+        const bool toggleDown = alt && (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
         if (toggleDown && !toggleWasDown && g_failSafe.load()) {
             g_faultsSinceReset.store(0);
             g_failSafe.store(false);
             failSafeReported = false;
-            LogInfo("fail-safe reset with F9: mods on again");
+            LogInfo("fail-safe reset with Alt+F9: mods on again");
             MessageBeep(MB_OK);
         } else if (toggleDown && !toggleWasDown) {
             const bool on = replace::ToggleEnabled();
@@ -100,29 +89,12 @@ DWORD WINAPI MainThread(void*) {
 
         if (g_failSafe.load() && !failSafeReported) {
             failSafeReported = true;
-            LogError("%llu faults: mods switched off to keep the game safe. Press F9 to try again; please send wwmi12.log",
+            LogError("%llu faults: mods switched off to keep the game safe. Press Alt+F9 to try again; please send wwmi12.log",
                      (unsigned long long)kFailSafeFaults);
             MessageBeep(MB_ICONHAND);
         }
 
-        const bool diffuseDown = (GetAsyncKeyState(kDiffuseKey) & 0x8000) != 0;
-        if (diffuseDown && !diffuseWasDown) {
-            const bool on = replace::ToggleRabbitTextures();
-            LogInfo("RabbitFX textures %s", on ? "on" : "off");
-            MessageBeep(on ? MB_OK : MB_ICONHAND);
-        }
-        diffuseWasDown = diffuseDown;
-
-        const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-        const bool hideDown = alt && ((GetAsyncKeyState(kHideKey) | GetAsyncKeyState(kHideKeyAlternate)) & 0x8000) != 0;
-        if (hideDown && !hideWasDown) {
-            const int hidden = replace::CycleHiddenComponent();
-            LogInfo("hiding component %d", hidden);
-            MessageBeep(hidden < 0 ? MB_ICONHAND : MB_OK);
-        }
-        hideWasDown = hideDown;
-
-        const bool reloadDown = (GetAsyncKeyState(kReloadKey) & 0x8000) != 0;
+        const bool reloadDown = alt && (GetAsyncKeyState(kReloadKey) & 0x8000) != 0;
         if (reloadDown && !reloadWasDown) {
             LogInfo("reloading mods");
             PostJob([] {
@@ -134,38 +106,12 @@ DWORD WINAPI MainThread(void*) {
         }
         reloadWasDown = reloadDown;
 
-        const bool variantDown = alt && (GetAsyncKeyState(kVariantKey) & 0x8000) != 0;
-        if (variantDown && !variantWasDown) {
-            static const char* const kNames[] = {"hidden", "no shape keys", "triangles turned round", "opaque vertex colours"};
-            const int variant = replace::CycleVariant();
-            if (variant < 0) {
-                LogInfo("Alt+\\ does nothing until Alt+[ has picked a component");
-            } else {
-                LogInfo("hidden component variant %d: %s", variant, kNames[variant]);
-            }
-            MessageBeep(variant <= 0 ? MB_ICONHAND : MB_OK);
+        const bool fixDown = alt && (GetAsyncKeyState(kHashFixKey) & 0x8000) != 0;
+        if (fixDown && !fixWasDown) {
+            MessageBeep(MB_OK);
+            replace::RequestHashFix();
         }
-        variantWasDown = variantDown;
-
-        const bool passDown = alt && (GetAsyncKeyState(kPassKey) & 0x8000) != 0;
-        if (passDown && !passWasDown) {
-            const int pass = replace::CycleOriginalPass();
-            if (pass == -2) {
-                LogInfo("Alt+] does nothing until Alt+[ has picked a component");
-            } else {
-                if (pass < 0) {
-                    LogInfo("hidden component hidden again");
-                } else if (pass >= 200) {
-                    LogInfo("hidden component: every pass but pass %d drawn with the game mesh", pass - 200);
-                } else if (pass >= 100) {
-                    LogInfo("hidden component: every pass drawn with the game mesh");
-                } else {
-                    LogInfo("hidden component: pass %d drawn with the game mesh", pass);
-                }
-            }
-            MessageBeep(pass < 0 ? MB_ICONHAND : MB_OK);
-        }
-        passWasDown = passDown;
+        fixWasDown = fixDown;
 
         const ULONGLONG now = GetTickCount64();
         if (now - lastVram >= kVramMs) {

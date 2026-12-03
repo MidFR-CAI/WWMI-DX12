@@ -49,6 +49,14 @@ bool ToggleRabbitTextures();  // Same; for comparing RabbitFX textures with the 
 // first seen, so a single report would only ever show their lowest mips.
 void RefreshTextureReport();
 
+// Hash auto-update (hashfix.h). RequestHashFix: Alt+F8; fromKey is false for the second
+// pass it starts itself after fixing meshes. OnPresent: every Present. While
+// HashFixRecording, every indexed draw goes to RecordHashFixDraw.
+void RequestHashFix(bool fromKey = true);
+void OnPresent();
+bool HashFixRecording();
+void RecordHashFixDraw(void* list, UINT indexCount, UINT startIndex);
+
 // Always called, so that a replaced draw can put the game's bindings back.
 void OnReset(void* list);
 void OnSetIndexBuffer(void* list, const D3D12_INDEX_BUFFER_VIEW* view);

@@ -30,7 +30,7 @@ target_include_directories(minhook PUBLIC ${minhook_src_SOURCE_DIR}/include)
 # shipped next to wwmi12.dll to disassemble the game's pixel shaders.
 set(WWMI12_DXC_DIR "C:/Program Files (x86)/Windows Kits/10/bin/10.0.22000.0/x64" CACHE PATH "Folder with dxc.exe, dxcompiler.dll and dxil.dll")
 
-add_library(wwmi12_hash STATIC src/hash.cpp src/skeleton.cpp src/rabbitfx.cpp src/shapekeys.cpp)
+add_library(wwmi12_hash STATIC src/hash.cpp src/skeleton.cpp src/rabbitfx.cpp src/shapekeys.cpp src/hashfix.cpp)
 target_include_directories(wwmi12_hash PUBLIC src)
 target_compile_options(wwmi12_hash PRIVATE /W4)
 
@@ -47,6 +47,7 @@ add_library(wwmi12 SHARED
   src/capture.cpp
   src/report.cpp
   src/hooks.cpp
+  src/thumbs.cpp
   src/vtidx.cpp)
 target_link_libraries(wwmi12 PRIVATE wwmi12_hash minhook d3d12 dxgi dxguid)
 target_compile_definitions(wwmi12 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
@@ -68,6 +69,9 @@ target_compile_definitions(test_ini PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE
 add_executable(test_hash tests/test_hash.cpp)
 target_link_libraries(test_hash PRIVATE wwmi12_hash)
 target_compile_definitions(test_hash PRIVATE WWMI12_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
+add_executable(test_hashfix tests/test_hashfix.cpp)
+target_link_libraries(test_hashfix PRIVATE wwmi12_hash)
 
 # Renders with DX12 and checks the DLL end to end, without the game.
 add_executable(smoketest tests/smoketest.cpp)

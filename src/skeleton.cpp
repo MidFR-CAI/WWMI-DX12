@@ -38,24 +38,24 @@ void MergeBones(const Row* game, Row* merged, int vgOffset, int vgCount) {
     }
 }
 
-void RemapBones(const Row* merged, const uint16_t* forward, size_t forwardCount, int remapId, int vgCount, Row* out) {
+void RemapBones(const Row* merged, const uint16_t* forward, size_t forwardCount, int remapId, int boneCount, int vgCount, Row* out) {
     std::memcpy(out, merged, sizeof(Row) * kMaxMergedBones * kRowsPerBone);
     for (int i = 0; i < vgCount && i < kMaxBonesPerDraw; ++i) {
-        const size_t at = static_cast<size_t>(remapId) * kRemapBoneCount + i;
+        const size_t at = static_cast<size_t>(remapId) * boneCount + i;
         if (at >= forwardCount || forward[at] >= kMaxMergedBones) continue;
         std::memcpy(out + i * kRowsPerBone, merged + forward[at] * kRowsPerBone, sizeof(Row) * kRowsPerBone);
     }
 }
 
 void RemapBlend(uint8_t* blend, size_t blendBytes, uint32_t stride, const uint16_t* vertexVg, size_t vertexVgCount,
-                const uint16_t* reverse, size_t reverseCount, int remapId) {
+                const uint16_t* reverse, size_t reverseCount, int remapId, int boneCount) {
     const uint32_t weights = stride / 2;
     const size_t vertices = blendBytes / stride;
     for (size_t v = 0; v < vertices; ++v) {
         for (uint32_t i = 0; i < weights; ++i) {
             const size_t vgAt = v * weights + i;
             if (vgAt >= vertexVgCount) return;
-            const size_t mapAt = static_cast<size_t>(remapId) * kRemapBoneCount + vertexVg[vgAt];
+            const size_t mapAt = static_cast<size_t>(remapId) * boneCount + vertexVg[vgAt];
             if (mapAt < reverseCount) blend[v * stride + i] = static_cast<uint8_t>(reverse[mapAt]);
         }
     }

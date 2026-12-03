@@ -84,6 +84,10 @@ struct ModObject {
 
     // "hash = X" with "this = ResourceY": game texture hash to its replacement.
     std::map<uint32_t, int> thisByHash;
+    // "hash = X" with "$var = N": a texture that, bound in the mod's draws, sets a variable, as
+    // a mod tells one of the character's outfits from another that shares the mesh by a texture
+    // only that one has (Hiyuki's ice skin: $body = 1).
+    std::map<uint32_t, std::vector<std::pair<std::string, int>>> varsByHash;
     std::vector<ModKey> keys;
     std::map<std::string, int> toggles;  // Current values of the variables keys change.
 
@@ -91,6 +95,7 @@ struct ModObject {
     bool mergedSkeleton = false;
     int remapCount = 0;
     int remapVgCount[kMaxRemaps]{};
+    int remapBoneCount = 512;  // $\WWMIv1\blend_remap_bone_count: each remap's stride in the map buffers.
     ModBufferFile remapForward, remapReverse, remapVertexVg;
     ModShapeKeys shapeKeys;  // No batches: the mod has none.
 };

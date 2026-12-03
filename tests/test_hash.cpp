@@ -83,7 +83,7 @@ int main() {
         std::vector<uint16_t> forward(kRemapBoneCount * 2);
         forward[kRemapBoneCount + 0] = 300;
         forward[kRemapBoneCount + 1] = 400;
-        RemapBones(reinterpret_cast<const Row*>(merged.data()), forward.data(), forward.size(), 1, 2, reinterpret_cast<Row*>(out.data()));
+        RemapBones(reinterpret_cast<const Row*>(merged.data()), forward.data(), forward.size(), 1, kRemapBoneCount, 2, reinterpret_cast<Row*>(out.data()));
         Expect("remap: uses the second map", out[0] == 300 && out[12] == 400, 1);
         Expect("remap: bones past vg_count stay merged", out[2 * 12] == 2, 1);
     }
@@ -95,7 +95,7 @@ int main() {
         std::vector<uint16_t> reverse(kRemapBoneCount * 2);
         reverse[kRemapBoneCount + 300] = 9;
         reverse[kRemapBoneCount + 301] = 10;
-        RemapBlend(blend, sizeof(blend), 16, vertexVg.data(), vertexVg.size(), reverse.data(), reverse.size(), 1);
+        RemapBlend(blend, sizeof(blend), 16, vertexVg.data(), vertexVg.size(), reverse.data(), reverse.size(), 1, kRemapBoneCount);
         Expect("blend remap: 16-bit ids mapped to 8-bit", blend[0] == 9 && blend[1] == 10 && blend[2] == 0, 1);
         Expect("blend remap: weights untouched", blend[8] == 100 && blend[15] == 107, 1);
     }
@@ -142,6 +142,27 @@ int main() {
         placed = Place(main, oneDiffuse, diffuseAndLight);
         Expect("main: one diffuse, t0 diffuse and t1 lightmap",
                placed.size() == 2 && placed[0].role == kDiffuse && placed[0].slot == 0 && placed[1].role == kLightmap && placed[1].slot == 1, 1);
+
+        // Real game shaders (DX12 builds), labelled by running RabbitFX 8.5's patterns on
+        // their DX11 builds: which family each is, and where an eye's diffuse goes.
+        const auto load = [](const char* name) {
+            std::ifstream in(std::string(WWMI12_TEST_DIR "/") + name, std::ios::binary);
+            std::stringstream t;
+            t << in.rdbuf();
+            return AnalyzeDisassembly(t.str());
+        };
+        const ShaderInfo eye5 = load("eye5_ps.dxil.txt"), eye4 = load("eye4_ps.dxil.txt");
+        const ShaderInfo gmain = load("main_ps.dxil.txt"), unpatched = load("gbuffer_unpatched_ps.dxil.txt");
+        Expect("family: eye with 5 textures", eye5.variant == Variant::kEye, 1);
+        Expect("family: eye with 4 textures", eye4.variant == Variant::kEye, 1);
+        Expect("family: main", gmain.variant == Variant::kMain, 1);
+        Expect("family: a 7-target shader RabbitFX does not patch", unpatched.variant == Variant::kNone, 1);
+        placed = Place(eye5, none, diffuseOnly);
+        Expect("eye: 5 textures, diffuse to t3", placed.size() == 1 && placed[0].slot == 3 && placed[0].role == kDiffuse, 1);
+        placed = Place(eye4, none, diffuseOnly);
+        Expect("eye: 4 textures, diffuse to t2", placed.size() == 1 && placed[0].slot == 2 && placed[0].role == kDiffuse, 1);
+        placed = Place(unpatched, oneDiffuse, diffuseAndLight);
+        Expect("unpatched: nothing placed", placed.empty(), 1);
 
         Expect("class: BC7 2048 with 12 mips is diffuse/normal", Classify(97, 2048, 2048, 12) == TextureClass::kDiffuseNormal, 1);
         Expect("class: BC7 512 with 10 mips is its LOD", Classify(97, 512, 512, 10) == TextureClass::kDiffuseNormalLod, 1);

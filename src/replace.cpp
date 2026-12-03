@@ -28,11 +28,15 @@
 #include "shapekeys.h"
 #include "skeleton.h"
 #include "tracker.h"
+#include "hashfix.h"
+#include "hooks.h"
+#include "thumbs.h"
 
 namespace wwmi12::replace {
 namespace {
 
 constexpr int kShapeKeySlot = 6;       // Per-vertex shape key deltas on DX12.
+constexpr int kOffsetSlot = 5;         // Or per-vertex position offsets (float3), on some meshes.
 constexpr uint32_t kShapeKeyStride = 24;
 constexpr int kShapeKeyBuffers = 4;
 // VRAM: the textures of a mod not drawn for this long may be scaled down, in auto mode
@@ -110,6 +114,11 @@ struct Runtime {
     std::wstring ini, userIni;
     std::mutex toggleMu;
     std::map<std::string, int> toggles;
+    // Texture detectors (ModObject::varsByHash): the frame each detector texture was last seen
+    // bound in this mod's draws, and the variables they set as the draw lists now have them.
+    std::map<uint32_t, std::atomic<uint64_t>> detectorSeen;
+    std::map<std::string, int> detected;  // Under toggleMu.
+    std::atomic<uint64_t> detectorCheckFrame{0};
     std::vector<char> keyDown;  // Input thread only.
 
     // Merged skeletons. Like WWMI, the skeleton a frame draws with was completed in
@@ -219,7 +228,12 @@ std::mutex g_mu;
 std::map<uint32_t, Runtime*>* g_runtimes = new std::map<uint32_t, Runtime*>();
 int g_nextActive = 0;
 std::set<std::pair<uint32_t, uint32_t>>* g_unmatchedLogged = new std::set<std::pair<uint32_t, uint32_t>>();
+// Why a mod's draw went to the game instead, once per mod, reason and detail (cleared by a
+// reload): these ways out logged nothing, or stopped logging after 8 for the whole run.
+std::set<std::tuple<const void*, int, uint32_t>>* g_whyLogged = new std::set<std::tuple<const void*, int, uint32_t>>();
+enum WhyNot { kNotLoaded = 1, kStride, kNoBones, kOffsets };
 std::set<std::pair<void*, uint32_t>>* g_diagnosed = new std::set<std::pair<void*, uint32_t>>();
+std::map<const void*, int>* g_diagnosedPerMod = new std::map<const void*, int>();
 std::map<const Runtime*, std::set<uint64_t>>* g_placementLogged = new std::map<const Runtime*, std::set<uint64_t>>();
 
 Runtime* FindRuntime(uint64_t va) {
@@ -698,7 +712,7 @@ void Load(Runtime* rt) {
             for (int id = 0; id < o.remapCount; ++id) {
                 std::vector<uint8_t> remapped = blend;
                 RemapBlend(remapped.data(), remapped.size(), o.vb[kBlendSlot].stride, vertexIds.data(), vertexIds.size(),
-                           reverseIds.data(), reverseIds.size(), id);
+                           reverseIds.data(), reverseIds.size(), id, o.remapBoneCount);
                 items.emplace_back(&rt->remapBlend[id], std::move(remapped));
             }
             break;
@@ -779,7 +793,12 @@ void SaveToggles(const std::string& relative, const std::map<std::string, int>& 
 
 // Parses the ini again with the new values, then publishes the new draw lists.
 void ApplyToggles(Runtime* rt, const std::map<std::string, int>& toggles) {
-    std::optional<ModObject> object = ParseModObject(rt->ini, rt->object.name, rt->userIni, rt->object.hash, &toggles);
+    std::map<std::string, int> vars = toggles;
+    {
+        std::lock_guard lock(rt->toggleMu);
+        for (const auto& [name, value] : rt->detected) vars[name] = value;
+    }
+    std::optional<ModObject> object = ParseModObject(rt->ini, rt->object.name, rt->userIni, rt->object.hash, &vars);
     if (!object || object->components.size() != rt->object.components.size() || object->textures.size() != rt->object.textures.size()) {
         LogError("%s: toggle changed the mod's structure; ignored", rt->object.name.c_str());
         return;
@@ -813,6 +832,55 @@ std::vector<Runtime*> ReadyRuntimes() {
         }
     }
     return out;
+}
+
+// Meshes the game uploaded whose hash some mod mentions: where each is, and the frame it was
+// last bound as vb0. For detectors keyed on a mesh ("[TextureOverride<mesh hash>]" with a
+// "$var = N" line), which on DX11 fire whenever that mesh is bound, for any draw.
+constexpr int kKnownMeshes = 256;
+struct KnownMesh {
+    std::atomic<uint64_t> va{0};
+    std::atomic<uint32_t> hash{0};
+    std::atomic<uint64_t> seen{0};
+};
+KnownMesh* g_knownMeshes = new KnownMesh[kKnownMeshes];
+std::atomic<int> g_knownMeshCount{0};
+
+void RememberMesh(uint64_t va, uint32_t hash) {
+    const int n = std::min(g_knownMeshCount.load(std::memory_order_acquire), kKnownMeshes);
+    for (int i = 0; i < n; ++i) {
+        if (g_knownMeshes[i].va.load(std::memory_order_relaxed) == va && g_knownMeshes[i].hash.load(std::memory_order_relaxed) == hash) return;
+    }
+    // A free entry (its range overwritten), else a new one; when full, the oldest is reused.
+    int at = -1;
+    for (int i = 0; i < n && at < 0; ++i) {
+        if (!g_knownMeshes[i].va.load(std::memory_order_relaxed)) at = i;
+    }
+    if (at < 0) at = g_knownMeshCount.fetch_add(1) % kKnownMeshes;
+    g_knownMeshes[at].va.store(0, std::memory_order_release);
+    g_knownMeshes[at].hash.store(hash, std::memory_order_relaxed);
+    g_knownMeshes[at].seen.store(0, std::memory_order_relaxed);
+    g_knownMeshes[at].va.store(va, std::memory_order_release);
+}
+
+void MeshBound(uint64_t va) {
+    const int n = std::min(g_knownMeshCount.load(std::memory_order_acquire), kKnownMeshes);
+    for (int i = 0; i < n; ++i) {
+        if (g_knownMeshes[i].va.load(std::memory_order_relaxed) == va) {
+            g_knownMeshes[i].seen.store(g_stats.presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+    }
+}
+
+uint64_t MeshSeen(uint32_t hash) {
+    uint64_t seen = 0;
+    const int n = std::min(g_knownMeshCount.load(std::memory_order_acquire), kKnownMeshes);
+    for (int i = 0; i < n; ++i) {
+        if (g_knownMeshes[i].va.load(std::memory_order_relaxed) && g_knownMeshes[i].hash.load(std::memory_order_relaxed) == hash) {
+            seen = std::max(seen, g_knownMeshes[i].seen.load(std::memory_order_relaxed));
+        }
+    }
+    return seen;
 }
 
 Runtime* RuntimeForHash(uint32_t hash, const ModIndex& mods) {
@@ -854,6 +922,7 @@ Runtime* RuntimeForHash(uint32_t hash, const ModIndex& mods) {
         rt->ini = p.ini;
         rt->userIni = userIni;
         rt->toggles = rt->object.toggles;
+        for (const auto& [hash, sets] : rt->object.varsByHash) rt->detectorSeen[hash];  // Fixed before any draw reads it.
         rt->keyDown.assign(rt->object.keys.size(), 0);
         *link = rt;  // Published whole: the loader finishes before ready is set.
         link = &rt->next;
@@ -1062,6 +1131,30 @@ bool IsBoneBuffer(Runtime* rt, uint64_t va) {
 }
 
 // Publishes a skeleton for the GPU, at most once per frame for each remap.
+// Diagnostics for merged skeletons: of a run of bones, how many are empty and how many
+// are the identity (a bone at its bind pose: what a part stuck in the A-pose would get).
+void CountBones(const Row* rows, int bones, int* empty, int* identity) {
+    *empty = *identity = 0;
+    for (int b = 0; b < bones; ++b) {
+        const Row* r = rows + b * kRowsPerBone;
+        bool zero = true, ident = true;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (r[i][j] != 0) zero = false;
+                if (std::fabs(r[i][j] - (i == j ? 1.0f : 0.0f)) > 1e-3f) ident = false;
+            }
+        }
+        *empty += zero;
+        *identity += ident && !zero;
+    }
+}
+std::map<std::pair<const void*, int>, int>* g_boneLogs = new std::map<std::pair<const void*, int>, int>();
+bool BoneLogDue(const Runtime* rt, int key) {
+    std::lock_guard lock(g_mu);
+    int& n = (*g_boneLogs)[{rt, key}];
+    return n++ < 3 || n % 2000 == 0;
+}
+
 uint64_t SkeletonVa(Runtime* rt, int slot, int remap) {
     uint64_t& va = rt->ringVa[slot][remap + 1];
     if (va) return va;
@@ -1070,8 +1163,16 @@ uint64_t SkeletonVa(Runtime* rt, int slot, int remap) {
     if (remap < 0) {
         std::memcpy(to, rt->rows[slot], kRingSlotBytes);
     } else {
-        Row remapped[kMaxMergedBones * kRowsPerBone];
-        RemapBones(rt->rows[slot], rt->remapForward.data(), rt->remapForward.size(), remap, rt->object.remapVgCount[remap], remapped);
+        thread_local Row remapped[kMaxMergedBones * kRowsPerBone];  // 48 KB: off the game thread's stack.
+        RemapBones(rt->rows[slot], rt->remapForward.data(), rt->remapForward.size(), remap, rt->object.remapBoneCount,
+                   rt->object.remapVgCount[remap], remapped);
+        if (slot == 0 && BoneLogDue(rt, 1000 + remap)) {
+            int empty, identity;
+            const int count = std::min(rt->object.remapVgCount[remap], kMaxBonesPerDraw);
+            CountBones(remapped, count, &empty, &identity);
+            LogInfo("%s: remap %d gives %d bones (map stride %d): %d empty, %d at bind pose", rt->object.name.c_str(), remap, count,
+                    rt->object.remapBoneCount, empty, identity);
+        }
         std::memcpy(to, remapped, kRingSlotBytes);
     }
     va = g_ringVa + uint64_t(index) * kRingSlotBytes;
@@ -1126,6 +1227,20 @@ bool PrepareBones(const ListState& s, Runtime* rt, const ModComponent& component
             if (!ReadRows(out->game[slot], game, rows)) continue;
             rt->mergedThisFrame[slot] |= 1u << componentBit;
             MergeBones(game, rt->rows[slot], component.vgOffset, component.vgCount);
+            if (slot == 0 && BoneLogDue(rt, componentBit)) {
+                int empty, identity;
+                const int count = std::min<int>(component.vgCount, kMaxBonesPerDraw);
+                CountBones(game, count, &empty, &identity);
+                const std::optional<PsoInfo> info = FindPso(s.pso);
+                uint32_t sum = 2166136261u;  // FNV-1a of the first 8 bones: equal for parts given the same bone list.
+                const uint8_t* bytes = reinterpret_cast<const uint8_t*>(game);
+                for (size_t i = 0; i < sizeof(Row) * kRowsPerBone * 8; ++i) sum = (sum ^ bytes[i]) * 16777619u;
+                LogInfo("%s: component %d merges %d bones at %d from b%d va=%llx (vs %016llx, frame %llu): %d empty, %d at bind pose, "
+                        "first bones %08x, bone 0 t=%.3f,%.3f,%.3f",
+                        rt->object.name.c_str(), componentBit, count, component.vgOffset, out->param[0] == root.b4 ? 4 : 3,
+                        static_cast<unsigned long long>(out->game[slot]), static_cast<unsigned long long>(info ? info->vs.hash : 0),
+                        static_cast<unsigned long long>(frame), empty, identity, sum, game[0][3], game[1][3], game[2][3]);
+            }
             rt->hasBones[slot] = true;
         }
     }
@@ -1194,6 +1309,7 @@ void OnUploadHashed(ID3D12Resource* destination, uint64_t va, uint64_t size, uin
     if (!mods) return;
     const uint32_t hash = BufferHash(dataCrc, BufferDesc11{static_cast<uint32_t>(size), 0, kBindVbSrv, 0, 0, 0});
     if (!mods->Has(hash)) return;
+    RememberMesh(va, hash);
     // Never keep a device from D3D12CreateDevice: the game makes throwaway ones
     // first, and holding one alive changes how the real device behaves. A mesh
     // the game uploaded can only belong to the device it renders with.
@@ -1215,6 +1331,11 @@ void OnUploadHashed(ID3D12Resource* destination, uint64_t va, uint64_t size, uin
 }
 
 void OnRangeOverwritten(uint64_t va, uint64_t size) {
+    const int n = std::min(g_knownMeshCount.load(std::memory_order_acquire), kKnownMeshes);
+    for (int i = 0; i < n; ++i) {
+        const uint64_t v = g_knownMeshes[i].va.load(std::memory_order_relaxed);
+        if (v >= va && v < va + size) g_knownMeshes[i].va.store(0, std::memory_order_release);
+    }
     for (auto& active : g_activeVa) {
         const uint64_t v = active.load(std::memory_order_relaxed);
         if (v >= va && v < va + size) active.store(0, std::memory_order_release);
@@ -1382,6 +1503,7 @@ int ReloadMods() {
         }
         g_runtimes->clear();
         g_unmatchedLogged->clear();
+        g_whyLogged->clear();
         g_diagnosed->clear();
         g_placementLogged->clear();
         g_passNumbers->clear();
@@ -1393,7 +1515,10 @@ int ReloadMods() {
     for (const CopyRecord& copy : GetTracker().Copies()) {
         if (copy.size > UINT32_MAX) continue;
         const uint32_t hash = BufferHash(copy.dataCrc, BufferDesc11{static_cast<uint32_t>(copy.size), 0, kBindVbSrv, 0, 0, 0});
-        if (mods->Has(hash)) meshes.emplace_back(copy.va, hash);
+        if (mods->Has(hash)) {
+            meshes.emplace_back(copy.va, hash);
+            RememberMesh(copy.va, hash);
+        }
     }
     int matched = 0;
     for (const auto& [va, hash] : meshes) {
@@ -1510,6 +1635,7 @@ void ManageVram(bool evictAllNow) {
 void RefreshTextureReport() {
     std::lock_guard lock(g_mu);
     g_diagnosed->clear();
+    g_diagnosedPerMod->clear();
     g_diagnosticDraws.store(kBindingReports, std::memory_order_relaxed);
 }
 
@@ -1647,6 +1773,7 @@ void OnSetVertexBuffers(void* list, UINT start, UINT count, const D3D12_VERTEX_B
         }
     }
     if (start == 0 && count > 0) {
+        if (s->vb[0].va) MeshBound(s->vb[0].va);
         s->armed = FindRuntime(s->vb[0].va);
         if (s->armed) {
             static std::atomic<bool> logged{false};
@@ -1711,9 +1838,62 @@ void OnSetRootTable(void* list, UINT index, uint64_t table) {
 
 bool Armed(void* list) { return g_lists->Get(list)->armed != nullptr; }
 
+// Once per mod, reason and detail: true when this one is new and should be logged.
+bool FirstWhy(const Runtime* rt, int reason, uint32_t detail) {
+    std::lock_guard lock(g_mu);
+    return g_whyLogged->insert({rt, reason, detail}).second;
+}
+
+// Texture detectors: as on DX11, where a [TextureOverride] matching a texture bound in the
+// mod's draw runs its "$var = N" lines, a variable is set while its texture is bound in this
+// mod's draws (and for a moment after, so streaming or a pass without it does not flicker it).
+// When the variables that gives change, the draw lists are rebuilt, as a toggle key does.
+constexpr uint64_t kDetectorHoldFrames = 30;
+
+void CheckDetectors(const ListState& s, Runtime* rt) {
+    const uint64_t frame = g_stats.presents.load(std::memory_order_relaxed);
+    const RootBones root = FindRootBones(s.rootSignature);
+    const uint64_t table = root.psSrvTable >= 0 && root.psSrvTable < kMaxRootParams ? s.rootTable[root.psSrvTable] : 0;
+    for (int slot = 0; table && slot < kTextureSlots; ++slot) {
+        const auto srv = descriptors::FindSrv(table, slot);
+        uint32_t hash = 0;
+        if (!srv || !srv->resource || !descriptors::FindHash(srv->resource, &hash)) continue;
+        const auto it = rt->detectorSeen.find(hash);
+        if (it != rt->detectorSeen.end()) it->second.store(frame, std::memory_order_relaxed);
+    }
+    // Once a frame: what the detectors say now, against what the draw lists were built with.
+    uint64_t checked = rt->detectorCheckFrame.load(std::memory_order_relaxed);
+    if (checked == frame || !rt->detectorCheckFrame.compare_exchange_strong(checked, frame)) return;
+    std::map<std::string, int> now;
+    for (const auto& [hash, sets] : rt->object.varsByHash) {
+        const auto it = rt->detectorSeen.find(hash);
+        const uint64_t seen = std::max(it == rt->detectorSeen.end() ? 0 : it->second.load(std::memory_order_relaxed), MeshSeen(hash));
+        if (!seen || frame - seen > kDetectorHoldFrames) continue;
+        for (const auto& [name, value] : sets) now[name] = value;
+    }
+    std::map<std::string, int> toggles;
+    {
+        std::lock_guard lock(rt->toggleMu);
+        // A variable no detector sets now goes back to what the ini declares (left out of the map).
+        if (now == rt->detected) return;
+        rt->detected = now;
+        toggles = rt->toggles;
+    }
+    std::string list;
+    for (const auto& [name, value] : now) list += " " + name + "=" + std::to_string(value);
+    LogInfo("%s: texture detectors now set%s", rt->object.name.c_str(), list.empty() ? " nothing" : list.c_str());
+    PostJob([rt, toggles] { Guard("ApplyToggles", [&] { ApplyToggles(rt, toggles); }); });
+}
+
 bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT indexCount, UINT instanceCount, UINT startIndex,
                 INT baseVertex, UINT startInstance, const ListFns& fns) {
-    if (!rt->ready.load(std::memory_order_acquire)) return false;
+    if (!rt->ready.load(std::memory_order_acquire)) {
+        if (FirstWhy(rt, kNotLoaded, 0)) {
+            LogInfo("%s: the game draws its mesh, but the mod is %s; the original is drawn", rt->object.name.c_str(),
+                    rt->failed.load() ? "one that failed to load" : "not loaded yet");
+        }
+        return false;
+    }
 
     const auto components = rt->components.load(std::memory_order_acquire);
     const ModComponent* component = FindComponent(*components, startIndex, indexCount);
@@ -1728,6 +1908,7 @@ bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT
 
     const int componentIndex = static_cast<int>(component - components->data());
     rt->lastDrawFrame.store(g_stats.presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (!rt->detectorSeen.empty()) CheckDetectors(*s, rt);
     WantFullTextures(rt);
     int variant = kVariantOff;
     if (componentIndex == g_hiddenComponent.load(std::memory_order_relaxed)) {
@@ -1754,10 +1935,9 @@ bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT
     for (int i = 0; i < kModVbSlots; ++i) {
         if (!views[i].BufferLocation || !views[i].StrideInBytes || !rt->vb[i].resource) continue;
         if (views[i].StrideInBytes != rt->object.vb[i].stride) {
-            static std::atomic<int> logged{0};
-            if (logged.fetch_add(1) < 8) {
-                LogError("%s: slot %d stride %u, mod has %u; drawing the original", rt->object.name.c_str(), i,
-                         views[i].StrideInBytes, rt->object.vb[i].stride);
+            if (FirstWhy(rt, kStride, static_cast<uint32_t>(i) << 16 | views[i].StrideInBytes)) {
+                LogError("%s: first=%u count=%u: slot %d stride %u, mod has %u; drawing the original", rt->object.name.c_str(), startIndex,
+                         indexCount, i, views[i].StrideInBytes, rt->object.vb[i].stride);
             }
             return false;
         }
@@ -1765,30 +1945,70 @@ bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT
         views[i].SizeInBytes = rt->vb[i].size;
     }
     BoneBinding bones;
-    if (!PrepareBones(*s, rt, *component, componentIndex, &bones)) return false;
+    if (!PrepareBones(*s, rt, *component, componentIndex, &bones)) {
+        // The first draw of a frame only merges; a mod that never gets past this has no bones.
+        const bool found = bones.param[0] >= 0;
+        if (FirstWhy(rt, kNoBones, static_cast<uint32_t>(componentIndex) << 1 | (found ? 1u : 0u))) {
+            LogInfo("%s: component %d (first=%u count=%u): %s; the original is drawn", rt->object.name.c_str(), componentIndex, startIndex,
+                    indexCount,
+                    found ? "its merged skeleton has no bones yet (normal for the first draw of a frame, not for every one)"
+                          : "no bone buffer found for this pass (neither b3 nor b4 holds bones by its vertex shader)");
+        }
+        return false;
+    }
     if (component->remap >= 0 && views[kBlendSlot].BufferLocation && rt->remapBlend[component->remap].resource) {
         views[kBlendSlot].BufferLocation = rt->remapBlend[component->remap].va;
     }
-    if (views[kShapeKeySlot].BufferLocation && views[kShapeKeySlot].StrideInBytes == kShapeKeyStride) {
+    const bool keysInSlot6 = views[kShapeKeySlot].BufferLocation && views[kShapeKeySlot].StrideInBytes == kShapeKeyStride;
+    if (keysInSlot6) {
         const GpuBuffer keys = variant == kVariantNoShapeKeys ? rt->zeroShapeKeys : CurrentShapeKeys(rt);
         views[kShapeKeySlot].BufferLocation = keys.va;
         views[kShapeKeySlot].SizeInBytes = keys.size;
     }
+    // Some meshes (Hsin's gold outfit) take their shape key offsets in slot 5 instead, a
+    // float3 that the vertex shader adds to the position (and to last frame's). Left as the
+    // game's, the mod's vertices read the game mesh's offsets by their own ids. A per-vertex
+    // buffer there (one entry per game vertex) gets the mod's keys; zeros where slot 6 has them.
+    if (views[kOffsetSlot].BufferLocation && views[kOffsetSlot].StrideInBytes >= 12 && s->vb[0].stride &&
+        views[kOffsetSlot].SizeInBytes / views[kOffsetSlot].StrideInBytes >= s->vb[0].size / s->vb[0].stride) {
+        const GpuBuffer keys = keysInSlot6 || variant == kVariantNoShapeKeys ? rt->zeroShapeKeys : CurrentShapeKeys(rt);
+        if (FirstWhy(rt, kOffsets, static_cast<uint32_t>(componentIndex) << 1 | (keysInSlot6 ? 1u : 0u))) {
+            LogInfo("%s: component %d (first=%u count=%u): slot 5 is per-vertex (stride %u, %u vertices; game mesh %u), given the mod's %s",
+                    rt->object.name.c_str(), componentIndex, startIndex, indexCount, views[kOffsetSlot].StrideInBytes,
+                    views[kOffsetSlot].SizeInBytes / views[kOffsetSlot].StrideInBytes, s->vb[0].size / s->vb[0].stride,
+                    keysInSlot6 ? "zeros (keys are in slot 6)" : "shape keys");
+        }
+        views[kOffsetSlot].BufferLocation = keys.va;
+        views[kOffsetSlot].SizeInBytes = keys.size;
+        views[kOffsetSlot].StrideInBytes = kShapeKeyStride;
+    }
 
     // Once per PSO and component, so that every render pass gets reported.
-    if (g_diagnosticDraws.load(std::memory_order_relaxed) < kMaxDiagnosticDraws) {
-        bool isNew;
+    // Each mod has its own allowance, so one with many passes cannot use up another's.
+    {
+        bool isNew = false;
         {
             std::lock_guard lock(g_mu);
-            isNew = g_diagnosed->insert({s->pso, startIndex}).second;
+            int& reported = (*g_diagnosedPerMod)[rt];
+            if (reported < kMaxDiagnosticDraws && g_diagnosed->insert({s->pso, startIndex}).second) {
+                ++reported;
+                isNew = true;
+            }
         }
         if (isNew) {
             if (g_diagnosticDraws.fetch_add(1, std::memory_order_relaxed) < kBindingReports) LogBindings(*s, s->pso, startIndex, indexCount);
             LogTextures(*s, rt->object.name.c_str(), startIndex, indexCount);
             const std::optional<PsoInfo> info = FindPso(s->pso);
             const uint64_t vs = info ? info->vs.hash : 0, ps = info ? info->ps.hash : 0;
-            LogInfo("%s: draw first=%u count=%u vs=%016llx ps=%016llx layout=%s root=%s", rt->object.name.c_str(), startIndex,
-                    indexCount, static_cast<unsigned long long>(vs), static_cast<unsigned long long>(ps),
+            std::string slots;
+            for (int i = 0; i < kMaxVb; ++i) {
+                if (!s->vb[i].va) continue;
+                char one[64];
+                snprintf(one, sizeof(one), " %d:%u/%u", i, s->vb[i].stride, s->vb[i].stride ? s->vb[i].size / s->vb[i].stride : s->vb[i].size);
+                slots += one;
+            }
+            LogInfo("%s: draw first=%u count=%u vs=%016llx ps=%016llx game vb(stride/vertices)=%s layout=%s root=%s", rt->object.name.c_str(),
+                    startIndex, indexCount, static_cast<unsigned long long>(vs), static_cast<unsigned long long>(ps), slots.c_str(),
                     info ? info->inputLayout.c_str() : "?", DescribeRootSignature(s->rootSignature).c_str());
             PostJob([vs, ps] {
                 Guard("DumpShader", [&] {
@@ -1842,6 +2062,304 @@ bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT
     fns.setIb(list, s->ib.va ? &gameIb : nullptr);
     fns.setVb(list, 0, kMaxVb, views);
     return true;
+}
+
+
+// Hash auto-update (hashfix.h): Alt+F8 turns mods off for a few frames, records one frame
+// of the game's own draws, turns mods back on, and fixes mods' hashes from it.
+namespace {
+
+enum HashFixState : int { kFixIdle, kFixWaiting, kFixRecording, kFixAnalyzing };
+std::atomic<int> g_fixState{kFixIdle};
+std::atomic<uint64_t> g_fixFrame{0};
+std::atomic<bool> g_fixWasEnabled{true};
+std::atomic<int> g_fixPass{0};  // 1: the first pass; 2: the one after meshes were fixed.
+constexpr uint64_t kFixWaitFrames = 4;  // Mods off this long before recording.
+constexpr size_t kFixMaxDraws = 60000;
+
+struct FixTexture {
+    ID3D12Resource* resource = nullptr;  // AddRef'd until the analysis is done.
+    uint64_t srv = 0;                    // Our copy of its descriptor.
+    std::set<uint64_t> meshes;           // vb0 addresses of the draws it is bound in.
+};
+struct FixDraw {
+    uint64_t vb0 = 0;
+    uint32_t first = 0, count = 0;
+    std::vector<int> textures;
+};
+std::mutex g_fixMu;
+std::vector<FixDraw>* g_fixDraws = new std::vector<FixDraw>();
+std::vector<FixTexture>* g_fixTextures = new std::vector<FixTexture>();
+std::map<ID3D12Resource*, int>* g_fixByResource = new std::map<ID3D12Resource*, int>();
+std::set<std::tuple<uint64_t, uint32_t, uint32_t, uint64_t>>* g_fixSeenDraws = new std::set<std::tuple<uint64_t, uint32_t, uint32_t, uint64_t>>();
+
+std::wstring Widen(const std::string& s) {
+    std::wstring w(s.size(), L'\0');
+    w.resize(MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size())));
+    return w;
+}
+
+// Backs the ini up next to itself ("<ini> <date> <time>.BAK", which no loader reads) and
+// rewrites its hash lines. Returns how many changed, -1 on a file error.
+int WriteHashChanges(const std::wstring& ini, const std::vector<hashfix::Change>& changes) {
+    std::ifstream in(ini, std::ios::binary);
+    if (!in) return -1;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const int changed = hashfix::RewriteHashes(&text, changes);
+    if (!changed) return 0;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t stamp[64];
+    swprintf_s(stamp, L" %04u-%02u-%02u %02u%02u%02u.BAK", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    if (!CopyFileW(ini.c_str(), (ini + stamp).c_str(), TRUE)) return -1;
+    std::ofstream out(ini, std::ios::binary | std::ios::trunc);
+    if (!out) return -1;
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return out ? changed : -1;
+}
+
+void ReleaseFixCapture() {
+    std::lock_guard lock(g_fixMu);
+    for (FixTexture& t : *g_fixTextures) {
+        if (t.resource) t.resource->Release();
+    }
+    g_fixTextures->clear();
+    g_fixDraws->clear();
+    g_fixByResource->clear();
+    g_fixSeenDraws->clear();
+    thumbs::Forget();
+}
+
+std::string Rewritten(const std::string& file, int n) {
+    return file + ": " + (n < 0 ? std::string("could not be rewritten") : std::to_string(n) + " hash lines rewritten");
+}
+
+void AnalyzeHashFix() {
+    const ModIndex* mods = GetModIndex();
+    std::vector<FixDraw> draws;
+    std::vector<FixTexture> captured;
+    {
+        std::lock_guard lock(g_fixMu);
+        draws = *g_fixDraws;
+        captured = *g_fixTextures;
+    }
+    std::vector<std::string> report;
+    char line[512];
+    snprintf(line, sizeof(line), "hash auto-update, pass %d: %zu draws, %zu textures recorded with mods off", g_fixPass.load(), draws.size(),
+             captured.size());
+    report.push_back(line);
+    if (!mods) report.push_back("the mods are not loaded yet");
+    if (!g_device) report.push_back("no device yet");
+    int written = 0;
+    bool meshesChanged = false;
+    if (mods && g_device) {
+        // The DX11 hash of each draw's mesh, as the upload hashing has it.
+        std::map<uint64_t, uint32_t> meshHash;
+        for (const FixDraw& d : draws) {
+            if (meshHash.count(d.vb0)) continue;
+            uint32_t h = 0;
+            if (const auto copy = GetTracker().FindCopy(d.vb0); copy && copy->va == d.vb0 && copy->size <= UINT32_MAX) {
+                h = BufferHash(copy->dataCrc, BufferDesc11{static_cast<uint32_t>(copy->size), 0, kBindVbSrv, 0, 0, 0});
+            }
+            meshHash[d.vb0] = h;
+        }
+        std::vector<hashfix::GameDraw> gameDraws;
+        for (const FixDraw& d : draws) {
+            if (meshHash[d.vb0]) gameDraws.push_back({meshHash[d.vb0], d.first, d.count, d.textures});
+        }
+        // Every mod mesh, from the index: components per (file, hash).
+        std::map<std::pair<std::string, uint32_t>, hashfix::ModMesh> meshes;
+        std::vector<uint32_t> allHashes;
+        for (const auto& [hash, entries] : mods->All()) {
+            allHashes.push_back(hash);
+            for (const ModEntry& e : entries) {
+                if (e.kind != HashKind::Vb0Component || !e.matchFirstIndex || !e.matchIndexCount) continue;
+                hashfix::ModMesh& m = meshes[{e.file, hash}];
+                m.file = e.file;
+                m.vb0 = hash;
+                m.components.push_back({*e.matchFirstIndex, *e.matchIndexCount});
+            }
+        }
+        std::vector<hashfix::ModMesh> meshList;
+        for (auto& [key, m] : meshes) meshList.push_back(m);
+        const hashfix::Result meshResult = hashfix::MatchMeshes(gameDraws, meshList, allHashes);
+        report.insert(report.end(), meshResult.notes.begin(), meshResult.notes.end());
+        for (const auto& [file, changes] : meshResult.changes) {
+            std::wstring path = mods->Dir() + L"\\" + Widen(file);
+            for (auto& c : path) {
+                if (c == L'/') c = L'\\';
+            }
+            const int n = WriteHashChanges(path, changes);
+            report.push_back(Rewritten(file, n));
+            if (n > 0) {
+                written += n;
+                meshesChanged = true;
+            }
+        }
+
+        // Textures, for the mods whose mesh is drawn (a fixed mesh's textures in the next pass).
+        if (!meshesChanged) {
+            std::vector<hashfix::GameTexture> gameTextures(captured.size());
+            std::vector<thumbs::Job> jobs;
+            for (size_t i = 0; i < captured.size(); ++i) {
+                const FixTexture& t = captured[i];
+                hashfix::GameTexture& g = gameTextures[i];
+                const D3D12_RESOURCE_DESC desc = t.resource->GetDesc();
+                uint32_t crcs[descriptors::kTrackedMips];
+                descriptors::FindUploads(t.resource, crcs);
+                if (crcs[0]) g.hash = TextureHash11(crcs[0], static_cast<uint32_t>(desc.Width), desc.Height, desc.Format);
+                g.known = g.hash && mods->Has(g.hash);
+                std::set<uint32_t> owners;
+                for (uint64_t va : t.meshes) owners.insert(meshHash.count(va) ? meshHash[va] : 0);
+                g.shared = owners.size() > 2;  // A character's own meshes may share textures; engine ones are on many.
+                if (t.srv) {
+                    g.thumb = static_cast<int>(jobs.size());
+                    thumbs::Job job;
+                    job.srv = t.srv;
+                    job.lod = thumbs::LodFor(static_cast<uint32_t>(desc.Width), desc.Height, desc.MipLevels);
+                    jobs.push_back(job);
+                }
+            }
+            std::vector<hashfix::ModMesh> drawnMods;
+            std::map<std::string, std::wstring> iniOf;
+            {
+                std::set<uint32_t> drawnMeshes;
+                for (const auto& d : gameDraws) drawnMeshes.insert(d.vb0);
+                std::lock_guard lock(g_mu);
+                for (const auto& [hash, head] : *g_runtimes) {
+                    if (!drawnMeshes.count(hash)) continue;
+                    for (Runtime* rt = head; rt; rt = rt->next) {
+                        if (!rt->ready.load()) continue;
+                        hashfix::ModMesh m;
+                        m.file = rt->object.name;
+                        m.vb0 = hash;
+                        iniOf[m.file] = rt->ini;
+                        for (const auto& [texHash, index] : rt->object.thisByHash) {
+                            hashfix::ModTexture mt;
+                            mt.hash = texHash;
+                            const uint64_t view = index >= 0 && index < static_cast<int>(rt->object.textures.size()) ? rt->textureViews[index].load() : 0;
+                            if (view) {
+                                const Runtime::TextureShape& shape = rt->textureShapes[index];
+                                const float lod = thumbs::LodFor(shape.width, shape.height, 16);
+                                // The whole file, and its left half: mod authors often widen a
+                                // texture to twice the game's to fit new parts on the right.
+                                for (float right : {1.0f, 0.5f}) {
+                                    thumbs::Job job;
+                                    job.srv = view;
+                                    job.rect[2] = right;
+                                    job.lod = lod;
+                                    mt.thumbs.push_back(static_cast<int>(jobs.size()));
+                                    jobs.push_back(job);
+                                }
+                            }
+                            m.textures.push_back(mt);
+                        }
+                        drawnMods.push_back(m);
+                    }
+                }
+            }
+            if (drawnMods.empty()) {
+                report.push_back("no mod's mesh is drawn: no textures to check");
+            } else {
+                std::vector<hashfix::Thumb> thumbnails;
+                if (!thumbs::Render(g_device, jobs, &thumbnails)) {
+                    report.push_back("thumbnails could not be rendered: textures not checked");
+                } else {
+                    const hashfix::Result texResult = hashfix::MatchTextures(gameDraws, gameTextures, drawnMods, thumbnails, SeenTextureHashes());
+                    report.insert(report.end(), texResult.notes.begin(), texResult.notes.end());
+                    for (const auto& [file, changes] : texResult.changes) {
+                        const int n = WriteHashChanges(iniOf[file], changes);
+                        report.push_back(Rewritten(file, n));
+                        if (n > 0) written += n;
+                    }
+                }
+            }
+        }
+    }
+    ReleaseFixCapture();
+    if (!written) report.push_back("nothing changed");
+    FILE* f = nullptr;
+    _wfopen_s(&f, (LogDir() + L"\\hashfix.log").c_str(), L"ab");
+    for (const std::string& r : report) {
+        LogInfo("hashfix: %s", r.c_str());
+        if (f) fprintf(f, "%s\r\n", r.c_str());
+    }
+    if (f) {
+        fprintf(f, "\r\n");
+        fclose(f);
+    }
+    g_fixState.store(kFixIdle);
+    if (written) {
+        ReloadMods();
+        // A mesh that was fixed has a mod now: its textures are checked in a second pass.
+        if (meshesChanged && g_fixPass.load() == 1) {
+            g_fixPass.store(2);
+            RequestHashFix(false);
+            return;
+        }
+        MessageBeep(MB_OK);
+    } else {
+        MessageBeep(MB_ICONASTERISK);
+    }
+}
+
+}  // namespace
+
+void RequestHashFix(bool fromKey) {
+    int expected = kFixIdle;
+    if (!g_fixState.compare_exchange_strong(expected, kFixWaiting)) return;
+    if (fromKey) g_fixPass.store(1);
+    ReleaseFixCapture();
+    g_fixWasEnabled.store(g_enabled.load());
+    g_enabled.store(false);
+    g_fixFrame.store(g_stats.presents.load());
+    LogInfo("hash auto-update: mods off for a moment to see the game's own draws");
+}
+
+bool HashFixRecording() { return g_fixState.load(std::memory_order_relaxed) == kFixRecording; }
+
+void OnPresent() {
+    const int state = g_fixState.load(std::memory_order_relaxed);
+    if (state != kFixWaiting && state != kFixRecording) return;
+    const uint64_t frame = g_stats.presents.load(std::memory_order_relaxed);
+    if (state == kFixWaiting && frame - g_fixFrame.load() >= kFixWaitFrames) {
+        g_fixFrame.store(frame);
+        g_fixState.store(kFixRecording);
+    } else if (state == kFixRecording && frame - g_fixFrame.load() >= 1) {
+        g_fixState.store(kFixAnalyzing);
+        g_enabled.store(g_fixWasEnabled.load());
+        PostJob([] { Guard("HashFix", [] { AnalyzeHashFix(); }); });
+    }
+}
+
+void RecordHashFixDraw(void* list, UINT indexCount, UINT startIndex) {
+    ListState* s = g_lists->Get(list);
+    if (!s->vb[0].va) return;
+    const RootBones root = FindRootBones(s->rootSignature);
+    const uint64_t table = root.psSrvTable >= 0 && root.psSrvTable < kMaxRootParams ? s->rootTable[root.psSrvTable] : 0;
+    std::lock_guard lock(g_fixMu);
+    if (g_fixDraws->size() >= kFixMaxDraws || !g_fixSeenDraws->insert({s->vb[0].va, startIndex, indexCount, table}).second) return;
+    FixDraw d{s->vb[0].va, startIndex, indexCount, {}};
+    for (int slot = 0; table && slot < kTextureSlots; ++slot) {
+        const auto srv = descriptors::FindSrv(table, slot);
+        // Plain 2D views only: the thumbnail shader reads a Texture2D.
+        const bool plain2d = srv && (srv->viewDimension == D3D12_SRV_DIMENSION_TEXTURE2D || (!srv->viewDimension && srv->arraySize == 1));
+        if (!plain2d || !srv->resource || srv->arraySize != 1 || srv->width < 64 || srv->height < 64) continue;
+        auto [it, added] = g_fixByResource->try_emplace(srv->resource, static_cast<int>(g_fixTextures->size()));
+        if (added) {
+            FixTexture t;
+            t.resource = srv->resource;
+            t.resource->AddRef();
+            ID3D12Device* device = g_device;
+            if (!device && SUCCEEDED(srv->resource->GetDevice(IID_PPV_ARGS(&device)))) g_device = device;  // The game's, as the resource is.
+            t.srv = device ? thumbs::Keep(device, descriptors::FindSource(table, slot)) : 0;
+            g_fixTextures->push_back(t);
+        }
+        (*g_fixTextures)[it->second].meshes.insert(s->vb[0].va);
+        d.textures.push_back(it->second);
+    }
+    g_fixDraws->push_back(std::move(d));
 }
 
 bool TryDraw(ID3D12GraphicsCommandList* list, UINT indexCount, UINT instanceCount, UINT startIndex, INT baseVertex,

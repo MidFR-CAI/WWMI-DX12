@@ -7,7 +7,17 @@
 // mod texture put into the register that sample reads.
 //
 // Only TSR is reproduced. Its glow, FX map and colour shift add shader code; no
-// installed mod uses them. Rules below follow RabbitFX 8.4.
+// installed mod uses them. Rules below follow RabbitFX 8.5.
+//
+// Which game shaders it patches is told apart here as RabbitFX's patterns tell them apart
+// in DX11 assembly, by what the shader declares. Measured by running RabbitFX 8.5's own
+// patterns on the game's exported DX11 shaders and pairing them with the DX12 builds of
+// the same shaders (314 of 323 agree; the rest are left alone, never patched wrongly):
+//   Main  7 targets; constant buffers 376, 4, 45, 65, 10-999 rows; 6+ textures; at most 10
+//         inputs; the first two samples read t0 and t1.
+//   Eye   7 targets; constant buffers 376, 4, 45, 65, <100, 100-999 rows. Both of the eye's
+//         colour samples read the second-to-last texture, which gets the mod's diffuse.
+// Other 7-target shaders (outlines, effects) are not patched, as on DX11.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -21,12 +31,15 @@ const char* RoleName(int role);
 int RoleFromResourceName(const std::string& lowerName);  // "diffuse" etc, or -1.
 
 // RabbitFX's shader patterns. Each patches a different family of game shaders.
-enum class Variant { kNone, kMain, kTransparent };
+enum class Variant { kNone, kMain, kTransparent, kEye };
 const char* VariantName(Variant v);
 
 struct ShaderInfo {
     int outputs = 0;                 // SV_Target count.
     std::vector<int> sampleRegisters;  // tN read by each sample, in program order.
+    std::vector<int> cbufferRows;      // Each constant buffer's size in 16-byte rows, in declaration order.
+    int textures = 0;                  // SRVs the shader declares.
+    int inputs = 0;                    // Input signature rows (TEXCOORD, ATTRIBUTE, COLOR, NORMAL, SV_*).
     Variant variant = Variant::kNone;
 };
 

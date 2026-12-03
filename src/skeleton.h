@@ -8,9 +8,9 @@
 namespace wwmi12 {
 
 constexpr int kRowsPerBone = 3;
-constexpr int kMaxMergedBones = 512;   // WWMI: array = 1536 float4.
+constexpr int kMaxMergedBones = 1024;  // WWMI: array = 3072 float4 (older mods 1536).
 constexpr int kMaxBonesPerDraw = 256;  // Blend indices are 8-bit.
-constexpr int kRemapBoneCount = 512;   // WWMI: $blend_remap_bone_count.
+constexpr int kRemapBoneCount = 512;   // WWMI's default $blend_remap_bone_count; mods may set 1024.
 
 using Row = float[4];
 
@@ -21,13 +21,13 @@ bool LooksLikeBones(const Row* rows, int count);
 // SkeletonMerger: copies bones to vgOffset.. from a game buffer, skipping empty ones.
 void MergeBones(const Row* game, Row* merged, int vgOffset, int vgCount);
 
-// SkeletonRemapper: first vgCount bones become merged[forward[remap * 512 + i]].
+// SkeletonRemapper: first vgCount bones become merged[forward[remap * boneCount + i]].
 // The rest stay as in merged, as WWMI starts from a copy of it.
-void RemapBones(const Row* merged, const uint16_t* forward, size_t forwardCount, int remapId, int vgCount, Row* out);
+void RemapBones(const Row* merged, const uint16_t* forward, size_t forwardCount, int remapId, int boneCount, int vgCount, Row* out);
 
 // BlendRemapper: rewrites each vertex's 8-bit bone ids. blend is the mod's Blend.buf
 // [ids][weights], vertexVg its BlendRemapVertexVG.buf with the full 16-bit ids.
 void RemapBlend(uint8_t* blend, size_t blendBytes, uint32_t stride, const uint16_t* vertexVg, size_t vertexVgCount,
-                const uint16_t* reverse, size_t reverseCount, int remapId);
+                const uint16_t* reverse, size_t reverseCount, int remapId, int boneCount);
 
 }  // namespace wwmi12

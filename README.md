@@ -28,18 +28,36 @@ further away). The first run keeps the original as `Engine.ini.wwmi12.bak`.
 
 | Key | Action |
 |---|---|
-| F9 | Mods on or off, with a beep (also resets the fail-safe) |
-| F6 | Reload the Mods folder (inis, buffers, textures), like XXMI's F10 |
-| F10 | Capture one frame to the logs, for bug reports |
-| F8 | RabbitFX textures on or off |
+| Alt+F9 | Mods on or off, with a beep (also resets the fail-safe) |
+| Alt+F8 | [Update hashes](#hash-auto-update) of the mod of the character on screen, after a game update |
+| Alt+F10 | Reload the Mods folder (inis, buffers, textures), like XXMI's F10 |
 | Mod keys | Each mod's own toggles, as in XXMI (remembered between runs) |
 
 Logs: `%USERPROFILE%\wwmi12`.
 
+## Hash auto-update
+
+Game updates change the hashes mods match on, which breaks mods on DX11 too. Put the broken
+character on screen, as the active character or alone, close enough that her textures are sharp,
+and press Alt+F8. Mods go off for a few frames while one frame of the game's own draws is
+recorded, then come back on with the fixes:
+
+- **Mesh**: a mod whose mesh hash is no longer drawn gets the hash of the drawn mesh that has
+  all of its components (same first index and index count), if exactly one does. The mod's
+  textures are then checked in a second pass by itself.
+- **Textures**: each of the mod's texture hashes the game never showed is paired with a texture
+  bound in that character's draws that no mod knows and few other meshes use, by how alike they
+  look. Small thumbnails of both are compared, as mod textures are edits of the game's. A weak or
+  ambiguous best match is reported and left alone; so is a texture never seen whole (still
+  streaming in: get closer and press again).
+
+Each changed ini is backed up next to itself (`<ini> <date> <time>.BAK`, which no loader reads),
+its `hash =` lines are rewritten and mods are reloaded. A beep when something changed, a
+different one when nothing did. The report is in `hashfix.log`.
+
 ## Reporting a problem
 
-Open an [issue](../../issues) with `wwmi12.log`. If you can, also press F10 once with the
-character on screen and attach `frame.log` and `crossref.log`. Please say whether the mod works
+Open an [issue](../../issues) with `wwmi12.log`. Please say whether the mod works
 on DX11 with XXMI.
 
 ## What works
@@ -50,7 +68,7 @@ on DX11 with XXMI.
   read from each vertex shader.
 - Shape keys: the game's weights applied to the mod's own shape key data.
 - Textures: `ps-tN =` slots, `this =` by hash, and RabbitFX's `SetTextures`.
-- A fail-safe: after 16 faults in its own code it stops drawing mods; F9 tries again.
+- A fail-safe: after 16 faults in its own code it stops drawing mods; Alt+F9 tries again.
 - A VRAM budget: near the game's video memory budget, textures of mods off screen for about
   10 seconds drop to small copies, restored when they are drawn again.
 
@@ -93,7 +111,7 @@ powershell -ExecutionPolicy Bypass -File packaging\package.ps1 -Version 0.1.0
 ```
 
 The last one makes the release package in `dist\`. Tests, without the game:
-`build\Release\test_hash.exe` and
+`build\Release\test_hash.exe`, `build\Release\test_hashfix.exe` and
 `build\Release\smoketest.exe "%CD%\build\Release\wwmi12.dll" "%TEMP%\wwmi12_smoke"`.
 
 | File | Purpose |
@@ -104,6 +122,7 @@ The last one makes the release package in `dist\`. Tests, without the game:
 | `src/report.cpp` | Hash candidates, `frame.log`, `crossref.log` |
 | `src/modindex.cpp`, `src/modobject.cpp` | Mod inis: hashes, buffers, draw lists |
 | `src/replace.cpp` | Loads mod buffers, swaps matched draws, restores bindings |
+| `src/hashfix.cpp`, `src/thumbs.cpp` | Hash auto-update: the matching, and GPU thumbnails of textures |
 | `src/skeleton.cpp`, `src/shapekeys.cpp` | Merged skeleton, shape keys |
 | `src/rabbitfx.cpp`, `src/dxil.cpp` | RabbitFX texture slots, from DXIL disassembly |
 | `inject/inject.cpp` | `WWMI12.exe` |

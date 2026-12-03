@@ -19,7 +19,7 @@ inline Stats g_stats;
 
 // After this many faults the mods stop drawing: a fault part way through a draw can
 // leave the game's bindings changed, so carrying on risks a broken or crashing frame.
-// F9 tries again.
+// Alt+F9 tries again.
 constexpr uint64_t kFailSafeFaults = 16;
 inline std::atomic<bool> g_failSafe{false};
 inline std::atomic<uint64_t> g_faultsSinceReset{0};

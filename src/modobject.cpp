@@ -610,6 +610,7 @@ std::optional<ModObject> ParseModObject(const std::wstring& ini, const std::stri
             if (!KeyValue(line, &key, &value)) continue;
             if (key == "$\\wwmiv1\\blend_remap_id") id = std::atoi(value.c_str());
             if (key == "$\\wwmiv1\\vg_count" && id >= 0 && id < kMaxRemaps) object.remapVgCount[id] = std::atoi(value.c_str());
+            if (key == "$\\wwmiv1\\blend_remap_bone_count" && std::atoi(value.c_str()) > 0) object.remapBoneCount = std::atoi(value.c_str());
         }
     }
 
@@ -655,6 +656,8 @@ std::optional<ModObject> ParseModObject(const std::wstring& ini, const std::stri
         if (s.name.rfind("textureoverride", 0) != 0) continue;
         std::optional<uint32_t> hashValue;
         int texture = -1;
+        bool component = false;
+        std::vector<std::pair<std::string, int>> sets;
         for (const std::string& line : s.lines) {
             std::string key, value;
             if (!KeyValue(line, &key, &value)) continue;
@@ -665,11 +668,18 @@ std::optional<ModObject> ParseModObject(const std::wstring& ini, const std::stri
                 }
             } else if (key == "this") {
                 texture = textureIndex(Lower(value).rfind("ref ", 0) == 0 ? Trim(value.substr(4)) : value);
+            } else if (key.rfind("match_", 0) == 0) {
+                component = true;
+            } else if (key[0] == '$' && key.find('\\') == std::string::npos && key != "$active" && key != "$object_detected" &&
+                       key.rfind("$mod_", 0) != 0 && key.rfind("$merge_status", 0) != 0) {
+                char* end = nullptr;
+                const long n = std::strtol(value.c_str(), &end, 10);
+                if (end && *end == '\0' && !value.empty()) sets.push_back({key, static_cast<int>(n)});
             }
         }
         if (hashValue && texture >= 0) object.thisByHash[*hashValue] = texture;
+        if (hashValue && !component && *hashValue != hash && !sets.empty()) object.varsByHash[*hashValue] = sets;
     }
-
     const Section* shared = FindSection(sections, "commandlistoverridesharedresources");
     if (!shared) {
         LogError("%s: no CommandListOverrideSharedResources section", relative.c_str());

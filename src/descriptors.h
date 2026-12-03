@@ -12,6 +12,7 @@ namespace wwmi12::descriptors {
 struct SrvInfo {
     ID3D12Resource* resource = nullptr;  // Not owned.
     uint32_t width = 0, height = 0, mips = 0, arraySize = 0, format = 0, viewFormat = 0;
+    uint32_t viewDimension = 0;  // D3D12_SRV_DIMENSION; 0 when the view had no desc (the resource's own: 2D here).
 };
 
 constexpr int kTrackedMips = 14;

@@ -4,7 +4,13 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#include <atomic>
+#include <cstdio>
+#include <map>
 #include <mutex>
+#include <set>
+#include <vector>
+#include <tuple>
 
 #include "capture.h"
 #include "common.h"
@@ -165,7 +171,71 @@ uint32_t BlockBytes(DXGI_FORMAT f) {
 }
 
 // The typeless and sRGB siblings of a BC format sit next to it in the enum.
+// Bytes per pixel of the uncompressed formats game textures use, else 0.
+uint32_t PixelBytes(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R8_TYPELESS: case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_UINT: case DXGI_FORMAT_R8_SNORM: case DXGI_FORMAT_R8_SINT:
+        case DXGI_FORMAT_A8_UNORM:
+            return 1;
+        case DXGI_FORMAT_R8G8_TYPELESS: case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R8G8_SNORM: case DXGI_FORMAT_R8G8_SINT:
+        case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R16_SNORM:
+        case DXGI_FORMAT_R16_SINT: case DXGI_FORMAT_B5G6R5_UNORM: case DXGI_FORMAT_B5G5R5A1_UNORM: case DXGI_FORMAT_B4G4R4A4_UNORM:
+            return 2;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_UINT:
+        case DXGI_FORMAT_R8G8B8A8_SNORM: case DXGI_FORMAT_R8G8B8A8_SINT: case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8X8_TYPELESS: case DXGI_FORMAT_B8G8R8X8_UNORM: case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_UINT: case DXGI_FORMAT_R11G11B10_FLOAT:
+        case DXGI_FORMAT_R16G16_TYPELESS: case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM: case DXGI_FORMAT_R16G16_UINT:
+        case DXGI_FORMAT_R16G16_SNORM: case DXGI_FORMAT_R16G16_SINT: case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_UINT:
+        case DXGI_FORMAT_R32_SINT: case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
+            return 4;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM:
+        case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R16G16B16A16_SNORM: case DXGI_FORMAT_R16G16B16A16_SINT: case DXGI_FORMAT_R32G32_TYPELESS:
+        case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R32G32_SINT:
+            return 8;
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS: case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT:
+            return 16;
+        default:
+            return 0;
+    }
+}
+
+// The TYPELESS format of an uncompressed format's group, or the format itself.
+uint32_t TypelessOf(uint32_t f) {
+    const struct {
+        uint32_t first, last, typeless;
+    } groups[] = {
+        {DXGI_FORMAT_R32G32B32A32_TYPELESS, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_TYPELESS},
+        {DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_TYPELESS},
+        {DXGI_FORMAT_R32G32_TYPELESS, DXGI_FORMAT_R32G32_SINT, DXGI_FORMAT_R32G32_TYPELESS},
+        {DXGI_FORMAT_R10G10B10A2_TYPELESS, DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R10G10B10A2_TYPELESS},
+        {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_SINT, DXGI_FORMAT_R8G8B8A8_TYPELESS},
+        {DXGI_FORMAT_R16G16_TYPELESS, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_TYPELESS},
+        {DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_TYPELESS},
+        {DXGI_FORMAT_R8G8_TYPELESS, DXGI_FORMAT_R8G8_SINT, DXGI_FORMAT_R8G8_TYPELESS},
+        {DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_TYPELESS},
+        {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_SINT, DXGI_FORMAT_R8_TYPELESS},
+        {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_TYPELESS},
+        {DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_TYPELESS},
+        {DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_TYPELESS},
+        {DXGI_FORMAT_B8G8R8X8_TYPELESS, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_TYPELESS},
+    };
+    for (const auto& g : groups) {
+        if (f >= g.first && f <= g.last) return g.typeless;
+    }
+    return f;
+}
+
 void FormatFamily(uint32_t format, uint32_t out[3]) {
+    if (PixelBytes(static_cast<DXGI_FORMAT>(format))) {
+        // Uncompressed: the format itself first (Hsin's R8_UNORM masks matched as created),
+        // then the group's TYPELESS and its first typed one.
+        const uint32_t typeless = TypelessOf(format);
+        out[0] = format;
+        out[1] = typeless;
+        out[2] = typeless + 1;
+        return;
+    }
     const uint32_t bc7 = DXGI_FORMAT_BC7_TYPELESS;
     uint32_t base = format;
     if (format >= bc7 && format <= bc7 + 2) base = bc7;
@@ -177,9 +247,9 @@ void FormatFamily(uint32_t format, uint32_t out[3]) {
     out[2] = base + 2;
 }
 
-bool HashRows(const uint8_t* data, uint32_t rows, uint32_t rowBytes, uint32_t rowPitch, uint32_t* crc) noexcept {
+bool HashRows(const uint8_t* data, uint32_t rows, uint32_t rowBytes, uint32_t rowPitch, uint32_t* crc, uint32_t seed = 0) noexcept {
     __try {
-        uint32_t c = 0;
+        uint32_t c = seed;
         for (uint32_t r = 0; r < rows; ++r) c = Crc32cWriteCombined(c, data + uint64_t(r) * rowPitch, rowBytes);
         *crc = c;
         return true;
@@ -191,7 +261,20 @@ bool HashRows(const uint8_t* data, uint32_t rows, uint32_t rowBytes, uint32_t ro
 std::atomic<uint64_t> g_texturesHashed{0}, g_texturesMatched{0};
 std::atomic<uint64_t> g_texCopies{0}, g_texFromUpload{0}, g_texFromTexture{0}, g_texWithBox{0}, g_texPartial{0}, g_texNotCompressed{0};
 std::atomic<uint64_t> g_texSmall{0}, g_texNot2D{0}, g_texArray{0}, g_texSrcDefault{0}, g_texSrcCustom{0}, g_texSrcOther{0}, g_texMapFailed{0};
-std::atomic<int> g_textureLines{0}, g_textureCopyLines{0};
+std::atomic<int> g_textureLines{0}, g_textureCopyLines{0}, g_partialLines{0};
+std::atomic<uint64_t> g_texBands{0};  // Mips hashed from bands.
+std::atomic<uint64_t> g_texUncompressedHashed{0};  // Uploads of uncompressed formats hashed.
+// A mip being uploaded in full-width bands: the hash so far, and the row the next band starts at.
+struct BandKey {
+    void* resource;
+    uint32_t subresource;
+    bool operator<(const BandKey& o) const { return std::tie(resource, subresource) < std::tie(o.resource, o.subresource); }
+};
+struct BandState {
+    uint32_t nextY, crc;
+};
+std::map<BandKey, BandState>* g_bands = new std::map<BandKey, BandState>();
+std::mutex g_bandMu;
 
 // Logs how one texture was filled from another, as streaming may work that way.
 void LogTextureToTexture(const D3D12_TEXTURE_COPY_LOCATION* dst, const D3D12_TEXTURE_COPY_LOCATION* src) {
@@ -203,6 +286,99 @@ void LogTextureToTexture(const D3D12_TEXTURE_COPY_LOCATION* dst, const D3D12_TEX
     LogInfo("texture copy: to %llux%u mips=%u sub=%u, from %llux%u mips=%u sub=%u heap=%d cpu=%d (hr %08lx)", static_cast<unsigned long long>(to.Width),
             to.Height, to.MipLevels, dst->SubresourceIndex, static_cast<unsigned long long>(from.Width), from.Height, from.MipLevels,
             src->SubresourceIndex, static_cast<int>(heap.Type), static_cast<int>(heap.CPUPageProperty), static_cast<unsigned long>(hr));
+}
+
+// Textures learned across sessions. The game streams textures: a session may only ever
+// upload a lower mip as a texture's top one, whose data does not hash to the DX11 hash.
+// When a texture matches directly, the data of its other mips (256 pixels and up: small
+// mips of different textures can be identical) is remembered with the hash in
+// texlearn.txt, so a later texture whose top is one of those mips matches too. Data seen
+// with two different hashes is never used.
+constexpr uint32_t kMinLearned = 256;
+constexpr uint32_t kAmbiguous = 0;
+struct LearnKey {
+    uint32_t crc, width, height;
+    bool operator<(const LearnKey& o) const { return std::tie(crc, width, height) < std::tie(o.crc, o.width, o.height); }
+};
+std::map<LearnKey, uint32_t>* g_learned = new std::map<LearnKey, uint32_t>();
+std::map<void*, uint32_t>* g_directMatches = new std::map<void*, uint32_t>();  // Resources whose top mip matched.
+std::mutex g_learnMu;
+bool g_learnLoaded = false;
+
+std::wstring LearnFile() { return LogDir() + L"\\texlearn.txt"; }
+
+void LoadLearnedLocked() {
+    if (g_learnLoaded) return;
+    g_learnLoaded = true;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, LearnFile().c_str(), L"rb") || !f) return;
+    unsigned crc, w, h, hash;
+    while (fscanf_s(f, "%x %u %u %x", &crc, &w, &h, &hash) == 4) {
+        auto [it, added] = g_learned->insert({{crc, w, h}, hash});
+        if (!added && it->second != hash) it->second = kAmbiguous;
+    }
+    fclose(f);
+    LogInfo("%zu learned texture mips from texlearn.txt", g_learned->size());
+}
+
+void AppendLearned(uint32_t crc, uint32_t width, uint32_t height, uint32_t hash) {
+    const HANDLE file = CreateFileW(LearnFile().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true)) LogError("texlearn.txt: cannot open (error %lu)", GetLastError());
+        return;
+    }
+    char line[64];
+    const int n = snprintf(line, sizeof(line), "%08x %u %u %08x\r\n", crc, width, height, hash);
+    DWORD written = 0;
+    WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr);
+    CloseHandle(file);
+}
+
+void Learn(uint32_t crc, uint32_t width, uint32_t height, uint32_t hash) {
+    if (!crc || width < kMinLearned || height < kMinLearned) return;
+    std::lock_guard lock(g_learnMu);
+    LoadLearnedLocked();
+    auto [it, added] = g_learned->insert({{crc, width, height}, hash});
+    if (!added) {
+        if (it->second == hash || it->second == kAmbiguous) return;
+        LogInfo("texture mip %08x %ux%u seen with hashes %08x and %08x: not used", crc, width, height, it->second, hash);
+        it->second = kAmbiguous;
+    }
+    AppendLearned(crc, width, height, hash);  // Two lines with different hashes read back as ambiguous.
+}
+
+bool Learned(uint32_t crc, uint32_t width, uint32_t height, uint32_t* hash) {
+    if (width < kMinLearned || height < kMinLearned) return false;
+    std::lock_guard lock(g_learnMu);
+    LoadLearnedLocked();
+    const auto it = g_learned->find({crc, width, height});
+    if (it == g_learned->end() || it->second == kAmbiguous) return false;
+    *hash = it->second;
+    return true;
+}
+
+void NoteDirectMatch(void* resource, uint32_t hash) {
+    std::lock_guard lock(g_learnMu);
+    (*g_directMatches)[resource] = hash;
+}
+
+// The hash of a resource whose top mip matched directly, if it still has it.
+bool DirectMatch(void* resource, uint32_t* hash) {
+    uint32_t current = 0;
+    if (!descriptors::FindHash(resource, &current)) return false;
+    std::lock_guard lock(g_learnMu);
+    const auto it = g_directMatches->find(resource);
+    if (it == g_directMatches->end() || it->second != current) return false;
+    *hash = current;
+    return true;
+}
+
+std::set<uint32_t>* g_seenHashes = new std::set<uint32_t>();  // Mod texture hashes the game showed.
+std::mutex g_seenMu;
+void NoteSeen(uint32_t hash) {
+    std::lock_guard lock(g_seenMu);
+    g_seenHashes->insert(hash);
 }
 
 uint32_t FullMipCount(uint32_t w, uint32_t h) {
@@ -229,11 +405,17 @@ void OnTextureCopy(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT 
         if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && descriptors::FindHash(src->pResource, &hash)) {
             descriptors::RecordHash(dst->pResource, hash);
         }
+        // The data of a whole mip follows too, for the hash auto-update (hashfix.h).
+        if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && !box && !x && !y && !z && src->SubresourceIndex < descriptors::kTrackedMips) {
+            uint32_t crcs[descriptors::kTrackedMips];
+            descriptors::FindUploads(src->pResource, crcs);
+            if (crcs[src->SubresourceIndex]) descriptors::RecordUpload(dst->pResource, dst->SubresourceIndex, crcs[src->SubresourceIndex]);
+        }
         return;
     }
     g_texFromUpload.fetch_add(1, std::memory_order_relaxed);
     if (box) g_texWithBox.fetch_add(1, std::memory_order_relaxed);
-    if (x || y || z) {
+    if (z) {
         g_texPartial.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -241,13 +423,33 @@ void OnTextureCopy(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT 
     if (!mods) return;
     const D3D12_RESOURCE_DESC desc = dst->pResource->GetDesc();
     const auto& fp = src->PlacedFootprint;
-    const uint32_t block = BlockBytes(fp.Footprint.Format);
-    if (!block) {
+    // Block formats are hashed by 4x4 blocks, uncompressed ones by pixels: rows of the
+    // mip as 3DMigoto reads them either way.
+    const uint32_t blockBytes = BlockBytes(fp.Footprint.Format);
+    const uint32_t pixelBytes = blockBytes ? 0 : PixelBytes(fp.Footprint.Format);
+    if (!blockBytes && !pixelBytes) {
         g_texNotCompressed.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    const uint32_t width = box ? box->right - box->left : fp.Footprint.Width;
-    const uint32_t height = box ? box->bottom - box->top : fp.Footprint.Height;
+    if (!blockBytes) g_texUncompressedHashed.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t unit = blockBytes ? 4 : 1;  // Pixels a row of units covers, each way.
+    const uint32_t block = blockBytes ? blockBytes : pixelBytes;
+    uint32_t width = box ? box->right - box->left : fp.Footprint.Width;
+    uint32_t height = box ? box->bottom - box->top : fp.Footprint.Height;
+    // Where in the mip this upload goes. Full-width bands from the top down are hashed on,
+    // band by band, as 3DMigoto hashes the whole mip's rows in order; other pieces are not.
+    const uint32_t level = desc.MipLevels ? dst->SubresourceIndex % desc.MipLevels : 0;
+    const uint32_t mipWidth = std::max<uint32_t>(1, static_cast<uint32_t>(desc.Width >> level));
+    const uint32_t mipHeight = std::max<uint32_t>(1, desc.Height >> level);
+    const bool whole = x == 0 && y == 0 && height >= mipHeight;
+    if (!whole && (x != 0 || width < mipWidth)) {
+        g_texPartial.fetch_add(1, std::memory_order_relaxed);
+        if (mipWidth >= 1024 && g_partialLines.fetch_add(1, std::memory_order_relaxed) < 60) {
+            LogInfo("texture piece not hashed: at %u,%u size %ux%u of mip %u (%ux%u), format %u", x, y, width, height, level, mipWidth, mipHeight,
+                    static_cast<unsigned>(desc.Format));
+        }
+        return;
+    }
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
         g_texNot2D.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -278,15 +480,43 @@ void OnTextureCopy(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT 
         g_texMapFailed.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    uint32_t crc = 0;
+    uint32_t crc = 0, seed = 0;
+    const BandKey band{dst->pResource, dst->SubresourceIndex};
+    if (!whole) {
+        std::lock_guard lock(g_bandMu);
+        const auto it = g_bands->find(band);
+        if (y == 0) {
+            seed = 0;
+        } else if (it != g_bands->end() && it->second.nextY == y) {
+            seed = it->second.crc;
+        } else {
+            if (it != g_bands->end()) g_bands->erase(it);
+            g_texPartial.fetch_add(1, std::memory_order_relaxed);
+            src->pResource->Unmap(0, &noRead);
+            return;
+        }
+    }
     uint64_t offset = fp.Offset;
-    if (box) offset += uint64_t(box->top / 4) * fp.Footprint.RowPitch + uint64_t(box->left / 4) * block;
-    const uint32_t rows = (height + 3) / 4, rowBytes = (width + 3) / 4 * block;
-    const bool ok = HashRows(static_cast<const uint8_t*>(mapped) + offset, rows, rowBytes, fp.Footprint.RowPitch, &crc);
+    if (box) offset += uint64_t(box->top / unit) * fp.Footprint.RowPitch + uint64_t(box->left / unit) * block;
+    const uint32_t rows = (height + unit - 1) / unit, rowBytes = (width + unit - 1) / unit * block;
+    const bool ok = HashRows(static_cast<const uint8_t*>(mapped) + offset, rows, rowBytes, fp.Footprint.RowPitch, &crc, seed);
     src->pResource->Unmap(0, &noRead);
     if (!ok) return;
+    if (!whole) {
+        std::lock_guard lock(g_bandMu);
+        if (y + height < mipHeight) {
+            (*g_bands)[band] = {y + height, crc};
+            return;
+        }
+        g_bands->erase(band);
+        g_texBands.fetch_add(1, std::memory_order_relaxed);
+        height = mipHeight;  // The whole mip is hashed now.
+    }
     g_texturesHashed.fetch_add(1, std::memory_order_relaxed);
     descriptors::RecordUpload(dst->pResource, dst->SubresourceIndex, crc);
+    // A mip of a texture already matched: remember its data with the hash.
+    uint32_t known = 0;
+    if (DirectMatch(dst->pResource, &known)) Learn(crc, width, height, known);
 
     uint32_t formats[3];
     FormatFamily(desc.Format, formats);
@@ -299,10 +529,31 @@ void OnTextureCopy(const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT 
             if (!mods->Has(hash)) continue;
             g_texturesMatched.fetch_add(1, std::memory_order_relaxed);
             descriptors::RecordHash(dst->pResource, hash);
+            NoteDirectMatch(dst->pResource, hash);
+            NoteSeen(hash);
             LogInfo("texture MATCH %08x %ux%u mips=%u format=%u mip %u of %ux%u %s", hash, width, height, mips, format, mip,
                     static_cast<uint32_t>(desc.Width), desc.Height, mods->Entries(hash).front().file.c_str());
+            // The mips uploaded before this one: remember them too.
+            uint32_t crcs[descriptors::kTrackedMips];
+            descriptors::FindUploads(dst->pResource, crcs);
+            for (uint32_t k = 0; k < descriptors::kTrackedMips; ++k) {
+                if (k == mip || !crcs[k]) continue;
+                const uint32_t w = std::max<uint32_t>(1, static_cast<uint32_t>(desc.Width >> k)), h = std::max<uint32_t>(1, desc.Height >> k);
+                if (w >= kMinSize) Learn(crcs[k], w, h, hash);
+            }
             return;
         }
+    }
+    uint32_t learned = 0;
+    // Only as the texture's top mip: that is what streaming makes. A lower mip that matches
+    // under a top that did not is a coincidence of mip data.
+    if (mip == 0 && Learned(crc, width, height, &learned) && mods->Has(learned)) {
+        g_texturesMatched.fetch_add(1, std::memory_order_relaxed);
+        descriptors::RecordHash(dst->pResource, learned);
+        NoteSeen(learned);
+        LogInfo("texture MATCH %08x from a learned %ux%u mip (top of %ux%u) %s", learned, width, height,
+                static_cast<uint32_t>(desc.Width), desc.Height, mods->Entries(learned).front().file.c_str());
+        return;
     }
     if (width >= 1024 && g_textureLines.fetch_add(1, std::memory_order_relaxed) < kMaxLines) {
         LogInfo("texture nomatch data=%08x %ux%u mips=%u format=%u sub=%u of %llux%u box=%d", crc, width, height, desc.MipLevels,
@@ -361,6 +612,7 @@ void STDMETHODCALLTYPE Hk_DrawIndexedInstanced(ID3D12GraphicsCommandList* self, 
     replace::g_indexedDrawHits.fetch_add(1, std::memory_order_relaxed);
     if (capture::g_recording.load(std::memory_order_relaxed))
         Guard("DrawIndexedInstanced", [&] { capture::OnDrawIndexed(self, indexCount, instanceCount, startIndex, baseVertex, startInstance); });
+    if (replace::HashFixRecording()) Guard("RecordHashFixDraw", [&] { replace::RecordHashFixDraw(self, indexCount, startIndex); });
     const auto draw = Orig<decltype(&Hk_DrawIndexedInstanced)>(s_DrawIndexedInstanced, self, vt::ListDrawIndexedInstanced);
     bool replaced = false;
     Guard("TryDraw", [&] {
@@ -422,13 +674,19 @@ void STDMETHODCALLTYPE Hk_ExecuteCommandLists(ID3D12CommandQueue* self, UINT cou
 
 HRESULT STDMETHODCALLTYPE Hk_Present(IDXGISwapChain* self, UINT sync, UINT flags) {
     g_stats.presents.fetch_add(1, std::memory_order_relaxed);
-    Guard("Present", [&] { capture::OnPresent(); });
+    Guard("Present", [&] {
+        capture::OnPresent();
+        replace::OnPresent();
+    });
     return Orig<decltype(&Hk_Present)>(s_Present, self, vt::SwapPresent)(self, sync, flags);
 }
 
 HRESULT STDMETHODCALLTYPE Hk_Present1(IDXGISwapChain1* self, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
     g_stats.presents.fetch_add(1, std::memory_order_relaxed);
-    Guard("Present1", [&] { capture::OnPresent(); });
+    Guard("Present1", [&] {
+        capture::OnPresent();
+        replace::OnPresent();
+    });
     return Orig<decltype(&Hk_Present1)>(s_Present1, self, vt::SwapPresent1)(self, sync, flags, params);
 }
 
@@ -780,6 +1038,18 @@ HRESULT WINAPI Hk_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL level, 
 
 }  // namespace
 
+uint32_t TextureHash11(uint32_t crc, uint32_t width, uint32_t height, uint32_t format) {
+    uint32_t formats[3];
+    FormatFamily(format, formats);
+    const TextureDesc11 d{width, height, FullMipCount(width, height), 1, formats[0], 1, 0, 0, 0x8, 0, 0};
+    return Crc32c(crc, &d, sizeof(d));
+}
+
+std::vector<uint32_t> SeenTextureHashes() {
+    std::lock_guard lock(g_seenMu);
+    return {g_seenHashes->begin(), g_seenHashes->end()};
+}
+
 bool InstallCreateDeviceHook() {
     MH_STATUS status = MH_Initialize();
     if (status != MH_OK) {
@@ -815,12 +1085,13 @@ uint64_t TexturesHashed() { return g_texturesHashed.load(); }
 uint64_t TexturesMatched() { return g_texturesMatched.load(); }
 
 void LogTextureCounters() {
-    LogInfo("texture copies: all=%llu upload=%llu texture=%llu box=%llu partial=%llu uncompressed=%llu small=%llu not2d=%llu array=%llu srcdefault=%llu srccustom=%llu srcother=%llu mapfail=%llu",
+    LogInfo("texture copies: all=%llu upload=%llu texture=%llu box=%llu partial=%llu uncompressed=%llu small=%llu not2d=%llu array=%llu srcdefault=%llu srccustom=%llu srcother=%llu mapfail=%llu bands=%llu uncompressed-hashed=%llu",
             (unsigned long long)g_texCopies.load(), (unsigned long long)g_texFromUpload.load(),
             (unsigned long long)g_texFromTexture.load(), (unsigned long long)g_texWithBox.load(),
             (unsigned long long)g_texPartial.load(), (unsigned long long)g_texNotCompressed.load(), (unsigned long long)g_texSmall.load(),
             (unsigned long long)g_texNot2D.load(), (unsigned long long)g_texArray.load(), (unsigned long long)g_texSrcDefault.load(),
-            (unsigned long long)g_texSrcCustom.load(), (unsigned long long)g_texSrcOther.load(), (unsigned long long)g_texMapFailed.load());
+            (unsigned long long)g_texSrcCustom.load(), (unsigned long long)g_texSrcOther.load(), (unsigned long long)g_texMapFailed.load(),
+            (unsigned long long)g_texBands.load(), (unsigned long long)g_texUncompressedHashed.load());
 }
 
 int BrokenDrawHooks() {
