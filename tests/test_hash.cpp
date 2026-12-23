@@ -108,6 +108,8 @@ int main() {
     }
 
     // RabbitFX: a real dxc disassembly of a shader sampling t3, t4, then t2.
+    Expect("RabbitFX: Lynae's Nom alias selects the normal map",
+           rabbitfx::RoleFromResourceName("nom"), rabbitfx::kNormalmap);
     {
         using namespace rabbitfx;
         std::ifstream f(WWMI12_TEST_DIR "/transparent_ps.dxil.txt", std::ios::binary);

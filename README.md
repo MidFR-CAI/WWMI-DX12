@@ -29,7 +29,7 @@ further away). The first run keeps the original as `Engine.ini.wwmi12.bak`.
 | Key | Action |
 |---|---|
 | Alt+F9 | Mods on or off, with a beep (also resets the fail-safe) |
-| Alt+F8 | [Update hashes](#hash-auto-update) of the mod of the character on screen, after a game update |
+| F10 or Alt+F8 | [Update hashes](#hash-auto-update) of the mod of the character on screen, after a game update |
 | Alt+F10 | Reload the Mods folder (inis, buffers, textures), like XXMI's F10 |
 | Mod keys | Each mod's own toggles, as in XXMI (remembered between runs) |
 
@@ -39,7 +39,7 @@ Logs: `%USERPROFILE%\wwmi12`.
 
 Game updates change the hashes mods match on, which breaks mods on DX11 too. Put the broken
 character on screen, as the active character or alone, close enough that the textures are sharp,
-and press Alt+F8. Mods go off for a few frames while one frame of the game's own draws is
+and press F10. Mods go off for a few frames while several frames of the game's own draws is
 recorded, then come back on with the fixes:
 
 - **Mesh**: a mod whose mesh hash is no longer drawn gets the hash of the drawn mesh that has

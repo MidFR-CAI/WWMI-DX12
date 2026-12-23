@@ -45,6 +45,8 @@ const char* RoleName(int role) {
 }
 
 int RoleFromResourceName(const std::string& lowerName) {
+    // Older Lynae mod INIs use this spelling for the body normal map.
+    if (lowerName == "nom") return kNormalmap;
     for (int r = 0; r < kRoleCount; ++r) {
         if (lowerName == RoleName(r)) return r;
     }

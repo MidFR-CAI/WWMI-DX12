@@ -106,9 +106,10 @@ DWORD WINAPI MainThread(void*) {
         }
         reloadWasDown = reloadDown;
 
-        const bool fixDown = alt && (GetAsyncKeyState(kHashFixKey) & 0x8000) != 0;
+        const bool plainF10 = !alt && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+                              !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_F10) & 0x8000);
+        const bool fixDown = plainF10 || (alt && (GetAsyncKeyState(kHashFixKey) & 0x8000));
         if (fixDown && !fixWasDown) {
-            MessageBeep(MB_OK);
             replace::RequestHashFix();
         }
         fixWasDown = fixDown;

@@ -38,14 +38,14 @@ Keys (in game)
 --------------
 Alt+F9        mods on or off (also resets the fail-safe)
 Alt+F10       reload the Mods folder, like XXMI's F10
-Alt+F8        update the hashes of the mod of the character on screen (see below)
+F10 / Alt+F8  update the hashes of the mod of the character on screen (see below)
 Mod keys      every mod's own toggle keys work as in XXMI, and are remembered
 
 
 Update hashes (mods broken by a game update)
 --------------------------------------------
 Put the broken character on screen, as the active character or alone, close enough that its
-textures are sharp, and press Alt+F8. Mods go off for a moment while WWMI12 looks at the
+textures are sharp, and press F10. Mods go off for a moment while WWMI12 looks at the
 game's own character, then come back on with the fixes, and a beep:
   - A mod whose mesh ID (hash) is no longer drawn gets the new one: the drawn mesh with all
     of its parts. Its textures are then checked by a second pass by itself.

@@ -230,7 +230,7 @@ int wmain(int argc, wchar_t** argv) {
     while (!(pid = FindProcess())) Sleep(20);
     wprintf(L"Found pid %lu, injecting...\n", pid);
     const bool injected = Inject(pid, dll);
-    if (injected) wprintf(L"Injected. Logs are in %%USERPROFILE%%\\wwmi12. Press F10 in game to capture a frame.\n");
+    if (injected) wprintf(L"Injected. Logs are in %%USERPROFILE%%\\wwmi12. Press F10 in game to update hashes for the character on screen.\n");
     if (started) {
         const ULONGLONG elapsed = GetTickCount64() - started;
         if (elapsed < kEngineIniReadOnlyMs) {

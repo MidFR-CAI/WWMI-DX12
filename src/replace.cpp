@@ -2083,10 +2083,9 @@ bool TryDrawMod(ID3D12GraphicsCommandList* list, ListState* s, Runtime* rt, UINT
 // of the game's own draws, turns mods back on, and fixes mods' hashes from it.
 namespace {
 
-enum HashFixState : int { kFixIdle, kFixWaiting, kFixRecording, kFixAnalyzing };
+enum HashFixState : int { kFixIdle, kFixArming, kFixWaiting, kFixRecording, kFixAnalyzing };
 std::atomic<int> g_fixState{kFixIdle};
 std::atomic<uint64_t> g_fixFrame{0};
-std::atomic<bool> g_fixWasEnabled{true};
 std::atomic<int> g_fixPass{0};  // 1: the first pass; 2: the one after meshes were fixed.
 // Textures a mod needs that were only streamed in small: try again a few times, as they
 // load once the character has been on screen a while.
@@ -2095,6 +2094,7 @@ constexpr uint64_t kFixRetryFrames = 120;
 std::atomic<int> g_fixAttempt{0};
 std::atomic<uint64_t> g_fixRetryAt{0};
 constexpr uint64_t kFixWaitFrames = 4;  // Mods off this long before recording.
+constexpr uint64_t kFixRecordFrames = 4;
 constexpr size_t kFixMaxDraws = 60000;
 
 struct FixTexture {
@@ -2132,11 +2132,15 @@ int WriteHashChanges(const std::wstring& ini, const std::vector<hashfix::Change>
     GetLocalTime(&t);
     wchar_t stamp[64];
     swprintf_s(stamp, L" %04u-%02u-%02u %02u%02u%02u.BAK", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    if (!CopyFileW(ini.c_str(), (ini + stamp).c_str(), TRUE)) return -1;
-    std::ofstream out(ini, std::ios::binary | std::ios::trunc);
-    if (!out) return -1;
+    const std::wstring backup = ini + stamp;
+    if (!CopyFileW(ini.c_str(), backup.c_str(), TRUE)) return -1;
+    const std::wstring temporary = backup + L".tmp";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return out ? changed : -1;
+    out.close();
+    if (out && MoveFileExW(temporary.c_str(), ini.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return changed;
+    DeleteFileW(temporary.c_str());
+    return -1;
 }
 
 void ReleaseFixCapture() {
@@ -2315,7 +2319,6 @@ void AnalyzeHashFix() {
         fprintf(f, "\r\n");
         fclose(f);
     }
-    g_fixState.store(kFixIdle);
     if (retry) {
         g_fixAttempt.fetch_add(1);
         g_fixRetryAt.store(g_stats.presents.load() + kFixRetryFrames);
@@ -2325,8 +2328,7 @@ void AnalyzeHashFix() {
         // A mesh that was fixed has a mod now: its textures are checked in a second pass.
         if (meshesChanged && g_fixPass.load() == 1) {
             g_fixPass.store(2);
-            RequestHashFix(false);
-            return;
+            g_fixRetryAt.store(g_stats.presents.load() + kFixWaitFrames);
         }
         MessageBeep(MB_OK);
     } else {
@@ -2338,16 +2340,15 @@ void AnalyzeHashFix() {
 
 void RequestHashFix(bool fromKey) {
     int expected = kFixIdle;
-    if (!g_fixState.compare_exchange_strong(expected, kFixWaiting)) return;
+    if (!g_fixState.compare_exchange_strong(expected, kFixArming)) return;
     if (fromKey) {
         g_fixPass.store(1);
         g_fixAttempt.store(0);
         g_fixRetryAt.store(0);
     }
     ReleaseFixCapture();
-    g_fixWasEnabled.store(g_enabled.load());
-    g_enabled.store(false);
     g_fixFrame.store(g_stats.presents.load());
+    g_fixState.store(kFixWaiting);
     LogInfo("hash auto-update: mods off for a moment to see the game's own draws");
 }
 
@@ -2356,7 +2357,6 @@ bool HashFixRecording() { return g_fixState.load(std::memory_order_relaxed) == k
 void AbortHashFix() {
     int expected = kFixRecording;
     if (!g_fixState.compare_exchange_strong(expected, kFixAnalyzing)) return;
-    g_enabled.store(g_fixWasEnabled.load());
     LogError("hash auto-update: a fault while recording the game's draws; cancelled, nothing changed");
     PostJob([] {
         Guard("HashFixAbort", [] {
@@ -2379,10 +2379,13 @@ void OnPresent() {
     if (state == kFixWaiting && frame - g_fixFrame.load() >= kFixWaitFrames) {
         g_fixFrame.store(frame);
         g_fixState.store(kFixRecording);
-    } else if (state == kFixRecording && frame - g_fixFrame.load() >= 1) {
-        g_fixState.store(kFixAnalyzing);
-        g_enabled.store(g_fixWasEnabled.load());
-        PostJob([] { Guard("HashFix", [] { AnalyzeHashFix(); }); });
+    } else if (state == kFixRecording && frame - g_fixFrame.load() >= kFixRecordFrames) {
+        int recording = kFixRecording;
+        if (!g_fixState.compare_exchange_strong(recording, kFixAnalyzing)) return;
+        PostJob([] {
+            Guard("HashFix", [] { AnalyzeHashFix(); });
+            g_fixState.store(kFixIdle);
+        });
     }
 }
 
@@ -2392,7 +2395,7 @@ void RecordHashFixDraw(void* list, UINT indexCount, UINT startIndex) {
     const RootBones root = FindRootBones(s->rootSignature);
     const uint64_t table = root.psSrvTable >= 0 && root.psSrvTable < kMaxRootParams ? s->rootTable[root.psSrvTable] : 0;
     std::lock_guard lock(g_fixMu);
-    if (g_fixDraws->size() >= kFixMaxDraws || !g_fixSeenDraws->insert({s->vb[0].va, startIndex, indexCount, table}).second) return;
+    if (!HashFixRecording() || g_fixDraws->size() >= kFixMaxDraws || !g_fixSeenDraws->insert({s->vb[0].va, startIndex, indexCount, table}).second) return;
     FixDraw d{s->vb[0].va, startIndex, indexCount, {}};
     for (int slot = 0; table && slot < kTextureSlots; ++slot) {
         const auto srv = descriptors::FindSrv(table, slot);
@@ -2419,6 +2422,8 @@ bool TryDraw(ID3D12GraphicsCommandList* list, UINT indexCount, UINT instanceCoun
              UINT startInstance, const ListFns& fns) {
     ListState* s = g_lists->Get(list);
     g_armedDraws.fetch_add(1, std::memory_order_relaxed);
+    const int fix = g_fixState.load(std::memory_order_relaxed);
+    if (fix == kFixWaiting || fix == kFixRecording) return false;
     if (!s->armed || !g_enabled.load(std::memory_order_relaxed) || g_failSafe.load(std::memory_order_relaxed)) return false;
     bool drawn = false;
     for (Runtime* rt = s->armed; rt; rt = rt->next) {
